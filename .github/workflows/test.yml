@@ -3,7 +3,12 @@ on: [ push, pull_request ]
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      # The test action runs in a container, so the server is reached through the docker bridge
+      NATS_URL: nats://172.17.0.1:4222
     steps:
+      - name: Start NATS with JetStream
+        run: docker run -d -p 4222:4222 nats:latest -js
       - name: Test + coverage
         with:
           coverage: true

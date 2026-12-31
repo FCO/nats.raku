@@ -37,6 +37,8 @@ Build, Install, Lint, Test
 - Coverage (CI)
   - CI runs `JJ/raku-test-action@v2` with `coverage: true`. Locally, prefer the same test commands; coverage tooling is provided by the action in CI.
 - Integration Tests
+  - `t/integration.rakutest` needs a live server (`nats-server -js`) and is skipped unless `NATS_URL` is set:
+    `NATS_URL=nats://localhost:4222 raku -Ilib t/integration.rakutest`
   - From `integration-tests/1/`: `docker compose up --build`
   - Container `test` uses `ENTRYPOINT ["raku", "/test.raku"]` and requires `nats` service reachable with `NATS_SERVERS`.
 

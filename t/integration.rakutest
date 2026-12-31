@@ -2,8 +2,8 @@
 # ═══════════════════════════════════════════════════════════════
 # nats.raku — Integration Tests
 #
-# Tests against a LIVE NATS server at NATS_URL (default: 172.17.0.3:4222)
-# Run: raku -Ilib t/integration.rakutest
+# Tests against a LIVE NATS server (with JetStream) at NATS_URL
+# Run: NATS_URL=nats://localhost:4222 raku -Ilib t/integration.rakutest
 # ═══════════════════════════════════════════════════════════════
 
 use lib 'lib';
@@ -15,7 +15,8 @@ use JSON::Fast;
 
 $*ERR.out-buffer = False;
 
-my $NATS-URL = %*ENV<NATS_URL> // 'nats://localhost:4222';
+my $NATS-URL = %*ENV<NATS_URL>;
+plan :skip-all("set NATS_URL to run the integration tests") unless $NATS-URL;
 
 sub connect-nats(--> Nats) {
     my $nats = Nats.new: :servers[$NATS-URL];

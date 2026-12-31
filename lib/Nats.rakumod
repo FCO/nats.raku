@@ -136,7 +136,10 @@ method !gen-inbox {
  ) {
      my $sub = self.subscribe: $reply-to, |($max-messages ?? :$max-messages !! Empty);
      return $sub.supply unless $max-messages;
-     my $head-supply = $sub.supply.head($max-messages);
+     # Tap BEFORE publish, keeping the responses until someone taps the returned supply
+     my Supplier::Preserving $responses .= new;
+     $sub.supply.head($max-messages).tap: { $responses.emit: $_ }, done => { $responses.done };
+     my $head-supply = $responses.Supply;
      self.publish: $subject, |(.Str with $payload), :$reply-to,
          |( %headers.elems ?? :headers(%headers) !! Empty );
      without $timeout {
