@@ -68,6 +68,7 @@ has          $!socket;
 has Bool     $!secure    = False;
 has Tap      $!tap;
 has Tap      $!pinger;
+has          %.bucket-types;
 has          @!offline;
 has          @!together;
 has Bool     $!together  = False;
@@ -636,9 +637,9 @@ method stream($name, *@subjects, |c) {
     Nats::Stream.new: :nats(self), :$name, |(:@subjects if @subjects), |c
 }
 
-method kv(Str $bucket, |c) { Nats::KV.new: :nats(self), :$bucket, |c }
+method kv(Str $bucket, |c) { Nats::KV[$bucket, :nats(self)].new: |c }
 
-method object-store(Str $bucket, |c) { Nats::ObjectStore.new: :nats(self), :$bucket, |c }
+method object-store(Str $bucket, |c) { Nats::ObjectStore[$bucket, :nats(self)].new: |c }
 
 method service(Str $name, |c) { Nats::Service.new: :nats(self), :$name, |c }
 
@@ -965,6 +966,16 @@ After an C<is>, Raku reads what is between the brackets while it compiles. So th
 there, and C<:$nats> only works with a variable of the main program, on recent Rakudos. Everywhere else use
 C<$*NATS> or C<:=>.
 
+The name and the connection are part of the type, that's also the one of what C<.kv> returns:
+
+=begin code :lang<raku>
+$nats.kv("config") ~~ Nats::KV["config", :$nats];    # True
+$nats.kv("config") ~~ $other-nats.kv("config");      # False
+$nats.kv("config") ~~ Nats::KV["config"];            # is it from $*NATS? Without a $*NATS any connection is ok
+
+sub setup($kv where Nats::KV["config"]) { ... }
+=end code
+
 The subscripts accept the options of C<.get>, C<.put> and C<.delete>:
 
 =begin code :lang<raku>
@@ -998,7 +1009,7 @@ say %files.slurp: "notes";
 =item C<%files<name>> is a C<Blob> with the content, and C<%files<name>:!bin> a C<Str>. Assigning accepts the options of C<.put>: C<< %files<name>:description<bla> = "..." >>
 =item C<.info: $name>, C<.list>, C<.update-info>, C<.link>, C<.delete>, C<.supply> (the changes)
 =item C<.create>, C<.update>, C<.seal>, C<.destroy>
-=item C<my %files is Nats::ObjectStore["files"]> uses the store from C<$*NATS>, like C<Nats::KV>
+=item C<my %files is Nats::ObjectStore["files"]> gives the store, like C<Nats::KV>
 
 =head1 AUTHOR
 

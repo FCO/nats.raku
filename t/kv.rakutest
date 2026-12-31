@@ -130,6 +130,11 @@ subtest "adverbs" => {
     throws-like { $kv<color>:revison(3) = "x" }, Nats::Error, "typo", :message(/revison/);
     nok $kv<color>.defined, "nothing was stored";
 
+    my $reads = 0;
+    my $counter = $kv but role { method get(|) { $reads++; nextsame } };
+    ok $counter<color>.defined.not, "a deleted key";
+    is $reads, 1, "each use only reads it once";
+
     my %kv := $kv;
     %kv<a>:new = "1";
     is %kv<a>, "1", "with %";
@@ -264,6 +269,7 @@ subtest "is Nats::KV[...]" => {
 my %with-nats is Nats::KV["typed", :$nats];
 subtest 'Nats::KV[..., :$nats]' => {
     my $name = "typed";
+    is Nats::KV[$name, :$nats, :sources["origin"]].new.sources.List, ("origin",), "options with arrays";
     is Nats::KV[$name, :$nats].new<b>, "2", "on the brackets";
     is Nats::KV[$name].new(:$nats)<b>, "2", "on .new";
     {
@@ -272,6 +278,45 @@ subtest 'Nats::KV[..., :$nats]' => {
     }
     if $*RAKU.compiler.version before v2026 { skip "older Rakudos can't see the variable after an is" }
     else                                    { is %with-nats<b>, "2", "after an is" }
+}
+
+subtest "the type has the name and the connection" => {
+    my $second = $server.client;
+    my $name   = "typed";
+    my $kv     = $nats.kv: $name;
+    my $other  = $second.kv: $name;
+
+    isa-ok $kv, Nats::KV[$name, :$nats], ".kv gives it";
+    isa-ok $kv, Nats::KV, "it's still a Nats::KV";
+    is $kv.^name, "Nats::KV[typed]", "name";
+    ok $kv.WHAT =:= $nats.kv($name, :5history).WHAT, "the same type every time";
+    ok Nats::KV[$name, :$nats].new.WHAT =:= $kv.WHAT, "from the brackets too";
+    ok Nats::KV.new(:$nats, :bucket($name)).WHAT =:= $kv.WHAT, "and from .new";
+    nok $kv.WHAT =:= $other.WHAT, "with another connection it's another type";
+    nok $kv.WHAT =:= $nats.kv("other").WHAT, "with another name too";
+
+    ok  $kv ~~ $nats.kv($name),             "same bucket";
+    nok $kv ~~ $other,                      "same name, another connection";
+    nok $kv ~~ $nats.kv("other"),           "same connection, another name";
+    nok $kv ~~ $nats.object-store($name),   "it isn't an object store";
+    ok  $kv ~~ Nats::KV["typed", :$nats],   "with the type";
+    nok $other ~~ Nats::KV[$name, :$nats],  "with the type of another connection";
+    nok $kv ~~ Nats::KV["other"],           "with another name";
+    ok  $_ ~~ Nats::KV["typed"], "without \$*NATS any connection is ok" for $kv, $other;
+    ok  Nats::KV[$name, :$nats, :5history].new ~~ Nats::KV[$name, :$nats], "the other options don't matter";
+    {
+        my $*NATS = $nats;
+        ok  Nats::KV[$name].new.WHAT =:= $kv.WHAT, "without :nats it's the one from \$*NATS";
+        my %kv is Nats::KV["typed"];
+        ok  %kv    ~~ $kv,               "after an is";
+        nok %kv    ~~ $other,            "after an is, another connection";
+        ok  $kv    ~~ Nats::KV["typed"], "the connection of \$*NATS";
+        nok $other ~~ Nats::KV["typed"], "it isn't the connection of \$*NATS";
+    }
+    sub value($kv where Nats::KV["typed"]) { $kv<b> }
+    is value($_), "2", "on a signature" for $kv, $other;
+    dies-ok { value $nats.kv: "other" }, "on a signature, another name";
+    $second.stop;
 }
 
 subtest "without a connection" => {

@@ -266,6 +266,16 @@ my %other := Nats::KV[$name, :$nats].new;            # when the name is on a var
 
 After an `is`, Raku reads what is between the brackets while it compiles. So the name has to be already known there, and `:$nats` only works with a variable of the main program, on recent Rakudos. Everywhere else use `$*NATS` or `:=`.
 
+The name and the connection are part of the type, that's also the one of what `.kv` returns:
+
+```raku
+$nats.kv("config") ~~ Nats::KV["config", :$nats];    # True
+$nats.kv("config") ~~ $other-nats.kv("config");      # False
+$nats.kv("config") ~~ Nats::KV["config"];            # is it from $*NATS? Without a $*NATS any connection is ok
+
+sub setup($kv where Nats::KV["config"]) { ... }
+```
+
 The subscripts accept the options of `.get`, `.put` and `.delete`:
 
 ```raku
@@ -307,7 +317,7 @@ say %files.slurp: "notes";
 
   * `.create`, `.update`, `.seal`, `.destroy`
 
-  * `my %files is Nats::ObjectStore["files"]` uses the store from `$*NATS`, like `Nats::KV`
+  * `my %files is Nats::ObjectStore["files"]` gives the store, like `Nats::KV`
 
 AUTHOR
 ======

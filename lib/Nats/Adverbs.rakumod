@@ -18,7 +18,7 @@ multi postcircumfix:<{ }>(Nats::Adverbs:D \store, \key, Bool :$delete, Bool :$ex
     my $read;
     my $value is default(Nil);
     Proxy.new:
-        FETCH => method { $read++ ?? $value !! $value = store.AT-KEY: key, |%adverbs },
+        FETCH => method { $read++ ?? $value !! ($value = store.AT-KEY: key, |%adverbs) },
         STORE => method (\new) { $read = 0; store.ASSIGN-KEY: key, new, |%adverbs }
 }
 

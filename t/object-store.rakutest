@@ -148,6 +148,8 @@ subtest "is Nats::ObjectStore[...]" => {
     is %files<notes>:!bin, "some text", "content";
     is-deeply %files.keys.List, ("notes",), "keys";
     is $nats.object-store("typed").slurp("notes"), "some text", "the same store as .object-store";
+    ok $nats.object-store("typed") ~~ %files, "they are equal";
+    nok $nats.object-store("other") ~~ %files, "another name isn't";
 }
 
 $nats.stop;
