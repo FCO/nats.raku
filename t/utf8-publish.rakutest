@@ -14,7 +14,7 @@ my $conn         = mocked IO::Socket::Async, returning => { Supply => server-sup
 my $socket-class = mocked IO::Socket::Async, returning => { connect => Promise.kept: $conn };
 
 my $nats = Nats.new: :$socket-class;
-$nats.start;
+await $nats.start;
 
 # ── Test 1: ASCII-only — chars == bytes ──────────────────────────
 # "hello" = 5 chars = 5 bytes

@@ -2,15 +2,19 @@
 
 use Test;
 
-use lib 'lib';
+use lib 'lib', 't/lib';
 
 use Nats::Client;
 use Nats::Subscriptions;
+use NatsServer;
 
-plan :skip-all("set NATS_URL to run the integration tests") without %*ENV<NATS_URL>;
+plan :skip-all("needs a nats-server") unless NatsServer.available;
+
+my $server = NatsServer.new.start;
+END .clean with $server;
 
 my $prefix = "client-{ $*PID }";
-my $client = Nats::Client.new: subscriptions => subscriptions {
+my $client = Nats::Client.new: :servers[$server.url], subscriptions => subscriptions {
     subscribe -> $ where $prefix, "double", Int $n { message.?reply: $n * 2                 }
     subscribe -> $ where $prefix, "hello", $name   { message.?reply-json: { :hello($name) } }
     subscribe -> $ where $prefix, "echo", *@path   { message.?reply: @path.join: "/"        }
@@ -23,7 +27,7 @@ given $client.nats {
     is (await .request: "$prefix.double.21", "?", :5timeout).payload,       42,               "typed route";
     is-deeply (await .request: "$prefix.hello.bob", "?", :5timeout).json, { :hello<bob> }.item, "reply-json";
     is (await .request: "$prefix.echo.a.b.c", "?", :5timeout).payload,      "a/b/c",          "slurpy route";
-    nok (await .request: "$prefix.double.bla", "?", :1timeout),                               "wrong type has no answer";
+    throws-like { await .request: "$prefix.double.bla", "?", :1timeout }, Nats::Error::Timeout, "wrong type has no answer";
 }
 
 done-testing;

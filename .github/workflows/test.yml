@@ -10,16 +10,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: Raku/setup-raku@v1
-      - name: Start nats-server with JetStream
-        run: |
-          docker run -d --name nats --network host nats:2.15 -js -m 8222
-          curl -sSf --retry 30 --retry-delay 1 --retry-all-errors http://localhost:8222/healthz
-      - name: Install dependencies
-        run: zef install --deps-only .
-      - name: Test
+      # The tests start their own servers
+      - name: Install nats-server
         env:
-          NATS_URL: nats://localhost:4222
+          VERSION: v2.15.4
+        run: |
+          curl -sSfL "https://github.com/nats-io/nats-server/releases/download/$VERSION/nats-server-$VERSION-linux-amd64.tar.gz" | tar xz
+          sudo mv "nats-server-$VERSION-linux-amd64/nats-server" /usr/local/bin
+      - name: Install dependencies
+        run: |
+          zef install --deps-only .
+          zef install IO::Socket::Async::SSL
+      - name: Test
         run: zef -v test .
-      - name: nats-server logs
-        if: failure()
-        run: docker logs nats

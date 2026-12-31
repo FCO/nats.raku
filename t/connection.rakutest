@@ -121,6 +121,25 @@ subtest "request" => {
     $nats.stop;
 }
 
+subtest "wildcards and queues" => {
+    my $nats = $server.client;
+    my @all  := collect $nats.subscribe("wild.>").supply;
+    my @one  := collect $nats.subscribe("wild.*.x").supply;
+    my @a    := collect $nats.subscribe("wild.>", :queue<q>).supply;
+    my @b    := collect $nats.subscribe("wild.>", :queue<q>).supply;
+    my @subjects = |<wild.a wild.a.x wild.b.x wild.a.b.x>, |("wild.$_" for ^20);
+    $nats.publish: $_ for @subjects;
+    eventually { @all == @subjects && @a + @b == @subjects }, "everything arrived";
+    is-deeply @one>>.subject, [<wild.a.x wild.b.x>], "* is only one token";
+    ok @a & @b > 0, "the queue is shared";
+    react {
+        whenever $nats.subscribe("whenever") { is .payload, "hi", "whenever subscription"; done }
+        $nats.publish: "whenever", "hi";
+        whenever Promise.in: 5 { flunk "timeout"; done }
+    }
+    $nats.stop;
+}
+
 subtest "options" => {
     my $nats = $server.client: :!echo, :name<test>, :inbox-prefix<_MINE>;
     my $other = $server.client;

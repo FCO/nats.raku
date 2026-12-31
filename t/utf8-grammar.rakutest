@@ -119,7 +119,7 @@ sub msg-wire(Str $subject, UInt $sid, Str $payload --> Str) {
     my $socket-class = mocked IO::Socket::Async, returning => { connect => Promise.kept: $conn };
 
     my $nats = Nats.new: :$socket-class;
-    $nats.start;
+    await $nats.start;
 
     $nats.publish: "foo", "hello";
     $nats.publish: "bar", "coração";
@@ -146,15 +146,14 @@ sub msg-wire(Str $subject, UInt $sid, Str $payload --> Str) {
     my $socket-class = mocked IO::Socket::Async, returning => { connect => Promise.kept: $conn };
 
     my $nats = Nats.new: :$socket-class;
-    $nats.start;
+    await $nats.start;
 
-    $nats.publish: "hdr", "café", :header({ :Content-Type<text/plain> });
+    $nats.publish: "hdr", "café", :headers({ :Content-Type<text/plain> });
     $nats.stop;
 
     # Verify wire format: byte counts must be for UTF-8 encoding
     # "café" = 4 chars, 5 bytes (é=2)
-    # Just verify it was called and doesn't crash
-    check-mock $conn, *.called("print", :once);
+    check-mock $conn, *.called("print", with => :("HPUB hdr 38 43\r\nNATS/1.0\r\nContent-Type: text/plain\r\n\r\ncafé\r\n"));
 }
 
 done-testing;

@@ -55,7 +55,7 @@ method !build-stream {
         |(:compression<s2> if $!compression),
         |(:allow-msg-ttl if $!limit-marker-ttl), :subject-delete-marker-ttl($!limit-marker-ttl),
         |(:mirror(%( |%!mirror, :name(bucket-stream %!mirror<name>) )) if %!mirror), :mirror-direct(?%!mirror),
-        :sources(@!sources.map: { $_ ~~ Str ?? self!source: { :name($_) } !! self!source: $_ })
+        :sources(@!sources.map: { $_ ~~ Str ?? self!source: %( :name($_) ) !! self!source: $_ })
 }
 
 sub bucket-stream(Str $_) { .starts-with("KV_") ?? $_ !! "KV_$_" }

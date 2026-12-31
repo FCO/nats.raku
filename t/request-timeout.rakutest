@@ -10,7 +10,7 @@ use lib 'lib', 't/lib';
 use MockServer;
 use Nats;
 
-plan 4;
+plan 5;
 
 # ── Test 1: :timeout completes when no response arrives ──
 {
@@ -21,8 +21,7 @@ plan 4;
     await $nats.start;
 
     my $start = now;
-    my $supply = $nats.request('no.reply', '{}', :timeout(1));
-    await $supply.Promise;
+    throws-like { await $nats.request: 'no.reply', '{}', :timeout(1) }, Nats::Error::Timeout, "timeout";
     my $elapsed = now - $start;
 
     ok $elapsed < 2.5,
