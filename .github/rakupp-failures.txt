@@ -1,8 +1,6 @@
 auth sometimes one of the tests fails
-jetstream-consumers stops after an ephemeral consumer
-kv two classes can't have the same name
-object-store two classes can't have the same name
-service the answer with a broken Promise never comes
+jetstream-consumers await on .head never ends: https://github.com/ash/rakupp/issues/412
+kv assigning with an adverb doesn't call the operator, and `is` with a parameterized type
+object-store assigning with an adverb doesn't call the operator, and `is` with a parameterized type
 stream-routes sometimes the compiler crashes
-subscriptions Test::Mock doesn't match the arguments
-utf8-grammar the size of the payload is Nil on the grammar when it's used directly
+subscriptions the calls of a mock aren't found

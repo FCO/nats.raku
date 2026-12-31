@@ -193,7 +193,10 @@ method !listen {
     my %head;
     # The INFO may arrive before .tap returns
     $socket.Supply(:bin).tap:
-        { self!read: $_, $buffer, %head if $socket === $!socket },
+        {
+            my $*SOCKET = $socket;
+            self!read: $_, $buffer, %head if $socket === $!socket
+        },
         tap  => { $!tap = $_ },
         done => { self!disconnected: $socket },
         quit => { self!disconnected: $socket };
@@ -285,6 +288,8 @@ method !close-socket {
 
 method !disconnected($socket) {
     unless $!handshake {
+        # The end of the previous socket may only arrive now
+        return unless $socket === $!socket;
         return try $!handshake.break: Nats::Error::Closed.new: :message("Connection closed by the server")
     }
     $!lock.protect: {
@@ -390,6 +395,8 @@ sub find-newline(Buf $buffer, UInt $from) {
 }
 
 method !handle(Nats::Data $msg) {
+    # It may have been replaced since the read began, and this isn't about the new one
+    return unless $*SOCKET === $!socket;
     given $msg.type {
         when "ping" { self!send: "PONG\r\n" }
         when "pong" { try .keep with @!pongs.shift }
@@ -515,7 +522,8 @@ method request(
         }
         CLOSE $sub.unsubscribe if !$max-messages || $received < $max-messages;
     }
-    # On mutsu, awaiting directly on a supply block that quits never ends
+    # WORKAROUND(mutsu 2.1.0): this should be only the supply, but awaiting on one that quits never ends.
+    # It's already fixed for the next release
     $answers.map: { $_ }
 }
 

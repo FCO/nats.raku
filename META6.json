@@ -35,6 +35,7 @@
     "Nats::Service": "lib/Nats/Service.rakumod",
     "Nats::Subscription": "lib/Nats/Subscription.rakumod",
     "Nats::Subscriptions": "lib/Nats/Subscriptions.rakumod",
+    "Nats::Workarounds": "lib/Nats/Workarounds.rakumod",
     "Nats::WebSocket": "lib/Nats/WebSocket.rakumod"
   },
   "resources": [

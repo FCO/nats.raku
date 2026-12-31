@@ -353,6 +353,57 @@ subtest "reconnect while it's still reading" => {
     $listener.close;
 }
 
+subtest "the previous socket receives an INFO while it's reconnecting" => {
+    my $nats;
+    my $connects = 0;
+    my class LateInfo {
+        has &!emit;
+        method connect($, $)  { Promise.kept: self.new }
+        method Supply(:$bin)  { self }
+        method print($data)   { $connects++ if $data.starts-with: "CONNECT"; Promise.kept }
+        method write($)       { Promise.kept }
+        method close          { }
+        method tap(&!emit, :&tap!, *%) {
+            tap Tap.new: { ; };
+            # The second one never says anything
+            &!emit("INFO \{}\r\nPONG\r\n".encode) unless $connects
+        }
+        method late { &!emit("-ERR 'x'\r\nINFO \{}\r\n".encode) }
+    }
+    my $first;
+    my $class = class { method connect($, $) { my $s = LateInfo.new; $first //= $s; Promise.kept: $s } };
+    $nats = Nats.new: :socket-class($class), :reconnect-wait(5), :1connect-timeout, :0ping-interval;
+    await $nats.start;
+    # The event is emitted by who is reading
+    $nats.events.tap: { if .key eq "error" && !$nats.stats<reconnects> && $connects == 1 { $nats.force-reconnect; sleep .3 } };
+    $first.late;
+    is $connects, 1, "it isn't taken as the INFO of the new one";
+    $nats.stop;
+}
+
+subtest "the previous socket ends while it's reconnecting" => {
+    my @ends;
+    my class LateEnd {
+        method connect($, $)        { @ends.push: Nil; Promise.kept: self.new }
+        method Supply(:$bin)        { self }
+        method print($)             { Promise.kept }
+        method write($)             { Promise.kept }
+        method close                { }
+        method tap(&emit, :&tap!, :&done!, *%) {
+            tap Tap.new: { ; };
+            .() with @ends > 1 ?? @ends[*-2] !! Nil;
+            @ends[*-1] = &done;
+            emit "INFO \{}\r\nPONG\r\n".encode
+        }
+    }
+    my $nats = Nats.new: :socket-class(LateEnd), :reconnect-wait(0), :0ping-interval;
+    await $nats.start;
+    $nats.force-reconnect;
+    eventually { $nats.stats<reconnects> == 1 }, "reconnected";
+    is @ends.elems, 2, "on the first try";
+    $nats.stop;
+}
+
 subtest "cluster" => {
     my $a = NatsServer.new;
     my $b = NatsServer.new;

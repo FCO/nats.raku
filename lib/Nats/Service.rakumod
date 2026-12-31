@@ -1,6 +1,7 @@
 use JSON::Fast;
 use Nats::Error;
 use Nats::Route;
+use Nats::Workarounds;
 unit class Nats::Service;
 
 my subset Name of Str where / ^ <[A..Za..z0..9_-]>+ $ /;
@@ -74,7 +75,7 @@ class Endpoint {
         # With a Promise or a Supply it works on other requests while that isn't done
         given $answer {
             when Promise|Supply {
-                .Supply.tap:
+                (.isa(Promise) ?? .&emit-when !! $_).tap:
                     { self!reply: $message, $_ },
                     done => { self!finish: $message, $began },
                     quit => { self!finish: $message, $began, $_ },

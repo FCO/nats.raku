@@ -1,9 +1,7 @@
 auth doesn't connect with some of the kinds of credentials
-connection the timeout of a request isn't thrown
-integration-client the timeout of a request isn't thrown
-jetstream-consumers stops when listening to a consumer
-kv the error of an invalid key isn't caught
+connection sometimes the timeout of a request isn't thrown
+integration-client sometimes the timeout of a request isn't thrown
+jetstream-consumers the exception of a whenever loses its type
+kv :p on the operator with adverbs
 object-store the content doesn't arrive on a download
-request-timeout the timeout of a request isn't thrown
-transaction stops when listening to a consumer
-utf8-grammar the grammar fails when it's used directly
+request-timeout sometimes the timeout of a request isn't thrown

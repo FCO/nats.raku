@@ -123,6 +123,8 @@ CI and Automation
 
 - Other compilers: the `other-compilers` job runs the tests on Raku++ (`rakupp`) and mutsu.
   - The files that are known to fail are listed on `.github/<compiler>-failures.txt`; only the others break the build.
+  - The code that only exists because of their bugs has a `WORKAROUND` comment with the link of the issue. When
+    one is closed and released, update the version on the workflow, remove the workaround and review the list.
   - Locally: `.github/other-compilers.sh rakupp .github/rakupp-failures.txt`.
 
 Cursor / Copilot Rules

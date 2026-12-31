@@ -1,5 +1,6 @@
 use JSON::Fast;
 use Nats::Error;
+use Nats::Workarounds;
 use Nats::Message;
 use Nats::Crypto;
 
@@ -54,9 +55,6 @@ sub from-api(%options --> Map()) is export {
     }
 }
 
-# Not Promise.Supply, because on Raku++ it emits the promise itself
-sub emit-when(Promise $promise) { supply { whenever $promise { .emit } } }
-
 # The attributes of an object, without the ones that aren't configuration
 sub to-map($obj --> Map()) {
     my %options = $obj.^attributes(:local)
@@ -75,7 +73,9 @@ sub paged($nats, Str $subject, Str $key, *%options --> Supply) is export {
                 my @items = |(%page{$key} // ());
                 .emit for @items;
                 $offset += @items;
-                @items && $offset < %page<total> ?? page() !! done
+                # WORKAROUND(mutsu): `?? !!` would do, but there only a `done` that is a statement ends an await
+                # https://github.com/tokuhirom/mutsu/issues/25913
+                if @items && $offset < %page<total> { page } else { done }
             }
         }
         page
@@ -230,7 +230,9 @@ class Nats::Stream {
                     .emit;
                     LAST {
                         die Nats::Error::Timeout.new: :message("The messages stopped arriving") if $left == $before;
-                        $left ?? more() !! done
+                        # WORKAROUND(mutsu): `?? !!` would do, but there only a `done` that is a statement ends an await
+                        # https://github.com/tokuhirom/mutsu/issues/25913
+                        if $left { more } else { done }
                     }
                 }
             }
@@ -239,7 +241,7 @@ class Nats::Stream {
             whenever $consumer.create {
                 whenever $consumer.info {
                     $left = .json<num_pending>;
-                    $left ?? more() !! done
+                    if $left { more } else { done }
                 }
             }
             CLOSE { start { try await $consumer.delete } }
@@ -424,22 +426,25 @@ class Nats::Consumer {
                     :reply-to($sub.subject)
             }
 
-            sub next-pull { $continuous ?? ask() !! done }
-
             whenever $sub.supply -> $msg {
                 $last-seen = now;
+                my $over   = False;
                 given $msg.status {
                     when !*.defined {
                         $id = $_ with $msg.header: "Nats-Pin-Id";
                         emit $msg;
-                        next-pull if ++$received == $batch;
+                        $over = ++$received == $batch;
                     }
                     when 100       { }
-                    when 404 | 408 { next-pull }
-                    when 423       { $id = Nil; next-pull }
-                    when 409 && $msg.description.contains: / :i exceed | completed | leadership / { next-pull }
+                    when 404 | 408 { $over = True }
+                    when 423       { $id = Nil; $over = True }
+                    when 409 && $msg.description.contains: / :i exceed | completed | leadership / { $over = True }
                     default        { die $msg.error }
                 }
+                # WORKAROUND(mutsu): `?? !!` would do, but there only a `done` that is a statement ends an await
+                # https://github.com/tokuhirom/mutsu/issues/25913
+                if $over && $continuous { ask }
+                elsif $over             { done }
                 LAST done;
             }
             ask;
