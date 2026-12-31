@@ -976,6 +976,10 @@ $nats.kv("config") ~~ Nats::KV["config"];            # is it from $*NATS? Withou
 sub setup($kv where Nats::KV["config"]) { ... }
 =end code
 
+A bucket keeps the connection that C<$*NATS> had when it was created, even if C<$*NATS> changes later. Recent
+Rakudos create the variable of an C<is> when they enter its block, so if C<$*NATS> is only set after that, as on
+the main program, it's the one of the first use.
+
 The subscripts accept the options of C<.get>, C<.put> and C<.delete>:
 
 =begin code :lang<raku>

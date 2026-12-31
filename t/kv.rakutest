@@ -313,6 +313,20 @@ subtest "the type has the name and the connection" => {
         ok  $kv    ~~ Nats::KV["typed"], "the connection of \$*NATS";
         nok $other ~~ Nats::KV["typed"], "it isn't the connection of \$*NATS";
     }
+    {
+        my $*NATS = $nats;
+        # Recent Rakudos create the variables when they enter the block
+        {
+            my %kv     is Nats::KV["typed"];
+            my %unused is Nats::KV["typed"];
+            my %bound  := Nats::KV["typed"].new;
+            ok  %kv ~~ $*NATS.kv("typed"), "the connection when it was created";
+            $*NATS = $second;
+            nok %kv ~~ $second.kv("typed"), "it's kept when \$*NATS changes";
+            ok  $_ ~~ $kv && $_ !~~ $other, "even if it wasn't used before" for $(%unused), $(%bound);
+            ok  %kv.nats === $nats, "and it's the one that is used";
+        }
+    }
     sub value($kv where Nats::KV["typed"]) { $kv<b> }
     is value($_), "2", "on a signature" for $kv, $other;
     dies-ok { value $nats.kv: "other" }, "on a signature, another name";
