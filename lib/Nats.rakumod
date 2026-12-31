@@ -68,8 +68,6 @@ has          $!socket;
 has Bool     $!secure    = False;
 has Tap      $!tap;
 has Tap      $!pinger;
-has Buf      $!buffer   .= new;
-has          %!head;
 has          @!offline;
 has          @!together;
 has Bool     $!together  = False;
@@ -134,8 +132,6 @@ method !open($url) {
     my $ws  = $url.scheme eq "ws" | "wss";
     $!connected-to = $url;
     $!url-token    = $token;
-    $!buffer      .= new;
-    %!head         = ();
     my $handshake  = $!handshake = Promise.new;
     $!secure       = False;
 
@@ -191,9 +187,12 @@ method !upgrade(Str $host) {
 
 method !listen {
     my $socket = $!socket;
+    # Each socket has its own, the previous one may still be reading when it's replaced
+    my Buf $buffer .= new;
+    my %head;
     # The INFO may arrive before .tap returns
     $socket.Supply(:bin).tap:
-        { self!read: $_ if $socket === $!socket },
+        { self!read: $_, $buffer, %head if $socket === $!socket },
         tap  => { $!tap = $_ },
         done => { self!disconnected: $socket },
         quit => { self!disconnected: $socket };
@@ -349,45 +348,43 @@ multi method drain(Nats::Subscription $sub --> Promise) {
     }
 }
 
-method !read($chunk) {
-    $!buffer.append: $chunk ~~ Blob ?? $chunk !! $chunk.encode;
+method !read($chunk, Buf $buffer, %head) {
+    $buffer.append: $chunk ~~ Blob ?? $chunk !! $chunk.encode;
     my $pos = 0;
     loop {
-        if %!head {
-            last if $!buffer.elems < $pos + %!head<size> + 1;
-            my $data = $!buffer.subbuf: $pos, %!head<size>;
-            $pos += %!head<size>;
+        if %head {
+            last if $buffer.elems < $pos + %head<size> + 1;
+            my $data = $buffer.subbuf: $pos, %head<size>;
+            $pos += %head<size>;
             # The payload is followed by the end of the line
-            last $pos -= %!head<size> if $!buffer[$pos] == 13 && $!buffer.elems < $pos + 2;
-            $pos += $!buffer[$pos] == 13 ?? 2 !! 1;
-            my %head := %!head;
-            %!head := {};
-            self!receive: Nats::Message.new: |%head, :$data, :nats(self);
+            last $pos -= %head<size> if $buffer[$pos] == 13 && $buffer.elems < $pos + 2;
+            $pos += $buffer[$pos] == 13 ?? 2 !! 1;
+            my %message = %head;
+            %head = ();
+            self!receive: Nats::Message.new: |%message, :$data, :nats(self);
         } else {
-            my $end = self!find-newline($pos) // last;
-            my $line = $!buffer.subbuf($pos, $end - $pos).decode("utf8-c8").trim-trailing;
+            my $end = find-newline($buffer, $pos) // last;
+            my $line = $buffer.subbuf($pos, $end - $pos).decode("utf8-c8").trim-trailing;
             $pos = $end + 1;
             self!in: $line;
             next unless $line;
             with Nats::Grammar.parse: $line, :rule<line>, :actions(Nats::Actions.new: :nats(self)) {
                 given .made {
-                    when Associative { %!head := $_    }
+                    when Associative { %head = $_      }
                     default          { self!handle: $_ }
                 }
             } else {
                 self!event: (:error(Nats::Error.new: :message("Unknown message from the server: $line")))
             }
-            # The socket may have been replaced by the TLS one
-            last unless $!buffer;
         }
     }
-    $!buffer .= subbuf: $pos if $pos;
+    $buffer.splice: 0, $pos if $pos;
 }
 
-method !find-newline(UInt $from) {
-    my $size = $!buffer.elems;
+sub find-newline(Buf $buffer, UInt $from) {
+    my $size = $buffer.elems;
     my int $i = $from;
-    $i++ while $i < $size && $!buffer[$i] != 10;
+    $i++ while $i < $size && $buffer[$i] != 10;
     $i if $i < $size
 }
 

@@ -307,7 +307,7 @@ subtest "dead connection" => {
         $count++;
         $socket.print: "INFO \{}\r\n";
         my $answered = False;
-        $socket.Supply.tap: { $socket.print: "PONG\r\n" unless $answered++ }
+        $socket.Supply.tap: { $socket.print: "PONG\r\n" unless $answered++ }, quit => { ; }
     }
     my $nats = Nats.new: :servers["nats://127.0.0.1:{ await $listener.socket-port }"], :ping-interval(.1), :reconnect-wait(.1);
     await $nats.start;
@@ -326,6 +326,31 @@ subtest "stop while it's reconnecting" => {
         flunk "it's { $other.status }" unless $other.status eq "closed";
     }
     pass "it stays closed";
+}
+
+subtest "reconnect while it's still reading" => {
+    my $count = 0;
+    my $listener = IO::Socket::Async.listen("127.0.0.1", 0).tap: -> $socket {
+        $count++;
+        $socket.print: "INFO \{}\r\n";
+        $socket.Supply.tap: { $socket.print: "PONG\r\n" if .contains: "PING" }, quit => { ; }
+        Promise.in(.3).then: { $socket.print: "BLA\r\n" } if $count == 1;
+    }
+    my $nats = Nats.new: :servers["nats://127.0.0.1:{ await $listener.socket-port }"], :reconnect-wait(0);
+    my $read = False;
+    # The events are emitted by who is reading
+    $nats.events.tap: {
+        if .key eq "error" {
+            $nats.force-reconnect;
+            sleep .5;
+            $read = True
+        }
+    }
+    await $nats.start;
+    eventually { $read && $count == 2 }, "reconnected";
+    lives-ok { await $nats.flush }, "the new connection isn't affected";
+    $nats.stop;
+    $listener.close;
 }
 
 subtest "cluster" => {
