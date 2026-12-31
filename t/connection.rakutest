@@ -126,8 +126,8 @@ subtest "request" => {
     is (await $nats.request: "nested").payload, "echo: nested", "a request inside of the handler of another one";
     is $nats.request("many", :3max-messages).list>>.payload, <0 1 2>, "many answers";
     is $nats.request("many", :0max-messages, :timeout(.5)).list>>.payload, <0 1 2>, "everything until the timeout";
-    is (await Promise.allof: my @all = (^50).map: -> $i { start (await $nats.request: "echo", $i).payload }), True, "simultaneous requests";
-    is-deeply @all>>.result, (^50).map({ "echo: $_" }).Array, "each one with its answer";
+    my @all = (^50).map: -> $i { start (await $nats.request: "echo", $i).payload };
+    is-deeply (await @all).List, (^50).map({ "echo: $_" }).List, "simultaneous requests, each one with its answer";
 
     my $start = now;
     throws-like { await $nats.request: "nobody", :5timeout }, Nats::Error::NoResponders, "no responders";

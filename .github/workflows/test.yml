@@ -24,3 +24,38 @@ jobs:
           zef install --/test IO::Socket::Async::SSL
       - name: Test
         run: zef -v test .
+
+  # What is known to fail on each one is on .github/<name>-failures.txt
+  other-compilers:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: rakupp
+            url: https://github.com/ash/rakupp/releases/download/v5.13.0/rakupp-linux-x86_64.tar.gz
+            bin: rakupp/bin
+            install: rakupp install --no-test JSON::Fast URL Test::Mock IO::Socket::Async::SSL
+          - name: mutsu
+            url: https://github.com/tokuhirom/mutsu/releases/download/v2.1.0/mutsu-v2.1.0-linux-x64.tar.gz
+            bin: bin
+            install: mzef install --/test JSON::Fast URL Test::Mock IO::Socket::Async::SSL
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install nats-server
+        env:
+          VERSION: v2.15.4
+        run: |
+          curl -sSfL "https://github.com/nats-io/nats-server/releases/download/$VERSION/nats-server-$VERSION-linux-amd64.tar.gz" | tar xz
+          sudo mv "nats-server-$VERSION-linux-amd64/nats-server" /usr/local/bin
+      - name: Install ${{ matrix.name }}
+        run: |
+          mkdir "$RUNNER_TEMP/compiler"
+          curl -sSfL "${{ matrix.url }}" | tar xz -C "$RUNNER_TEMP/compiler"
+          echo "$RUNNER_TEMP/compiler/${{ matrix.bin }}" >> "$GITHUB_PATH"
+      - name: Install dependencies
+        run: ${{ matrix.install }}
+      - name: Test
+        run: .github/other-compilers.sh ${{ matrix.name }} .github/${{ matrix.name }}-failures.txt

@@ -1,0 +1,8 @@
+auth sometimes one of the tests fails
+jetstream-consumers stops after an ephemeral consumer
+kv two classes can't have the same name
+object-store two classes can't have the same name
+service the answer with a broken Promise never comes
+stream-routes sometimes the compiler crashes
+subscriptions Test::Mock doesn't match the arguments
+utf8-grammar the size of the payload is Nil on the grammar when it's used directly

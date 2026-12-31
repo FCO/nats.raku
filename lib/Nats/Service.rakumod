@@ -3,11 +3,12 @@ use Nats::Error;
 use Nats::Route;
 unit class Nats::Service;
 
-my regex name    { ^ <[A..Za..z0..9_-]>+ $ }
-my regex version { ^ [0 | <[1..9]> \d*] ** 3 % "." ["-" <[A..Za..z0..9.-]>+]? ["+" <[A..Za..z0..9.-]>+]? $ }
+my subset Name of Str where / ^ <[A..Za..z0..9_-]>+ $ /;
+my subset SemVer of Str where
+    / ^ [0 | <[1..9]> \d*] ** 3 % "." ["-" <[A..Za..z0..9.-]>+]? ["+" <[A..Za..z0..9.-]>+]? $ /;
 
 class Endpoint {
-    has Str     $.name      is required where &name;
+    has Name    $.name      is required;
     has Str     $.subject   = $!name;
     has         $.queue     = "q";
     has         %.metadata;
@@ -116,7 +117,7 @@ class Group {
 }
 
 has          $.nats        is required;
-has Str      $.name        is required where &name;
+has Name     $.name        is required;
 has Str()    $.version     = "0.0.1";
 has Str      $.description = "";
 has          %.metadata;
@@ -127,7 +128,7 @@ has Endpoint @.endpoints;
 has          @!monitoring;
 
 submethod TWEAK(Bool :$start = True) {
-    die Nats::Error.new: :message("Invalid version: '$!version'") unless $!version ~~ &version;
+    die Nats::Error.new: :message("Invalid version: '$!version'") unless $!version ~~ SemVer;
     self!listen if $start;
 }
 

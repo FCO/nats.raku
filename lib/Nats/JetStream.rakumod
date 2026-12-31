@@ -54,6 +54,9 @@ sub from-api(%options --> Map()) is export {
     }
 }
 
+# Not Promise.Supply, because on Raku++ it emits the promise itself
+sub emit-when(Promise $promise) { supply { whenever $promise { .emit } } }
+
 # The attributes of an object, without the ones that aren't configuration
 sub to-map($obj --> Map()) {
     my %options = $obj.^attributes(:local)
@@ -139,8 +142,8 @@ class Nats::Stream {
     }
 
     # Emit the stream when it's done. Listening to the stream, or to one of its consumers, already creates it
-    method create { ($!ready = self!done: STREAM-CREATE).Supply }
-    method update { ($!ready = self!done: STREAM-UPDATE).Supply }
+    method create { emit-when $!ready = self!done: STREAM-CREATE }
+    method update { emit-when $!ready = self!done: STREAM-UPDATE }
     method delete {
         $!ready = Nil;
         self!request: STREAM-DELETE
@@ -336,8 +339,8 @@ class Nats::Consumer {
 
     # Emit the consumer when it's done. Listening to a consumer already creates it, .create is only
     # needed to do it before that
-    method create { ($!ready = self!create).Supply }
-    method update { ($!ready = self!create: :action<update>).Supply }
+    method create { emit-when $!ready = self!create }
+    method update { emit-when $!ready = self!create: :action<update> }
     method info   { self!request: CONSUMER-INFO }
     method delete {
         $!exists = False;

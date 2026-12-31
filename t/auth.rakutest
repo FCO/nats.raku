@@ -42,7 +42,7 @@ subtest "token" => {
 
     # A new token for each connection
     my $calls = 0;
-    my $again = $server.client: :token{ $calls++; "s3cr3t" }, :reconnect-wait(.1);
+    my $again = $server.client: :token({ $calls++; "s3cr3t" }), :reconnect-wait(.1);
     $again.force-reconnect;
     for ^30 { last if $again.stats<reconnects>; sleep .1 }
     is $calls, 2, "the callable is called on every connection";

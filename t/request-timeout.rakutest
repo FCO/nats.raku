@@ -11,8 +11,8 @@ plan 5;
 # Test 1: :timeout completes when no response arrives
 {
     my Supplier $supplier .= new;
-    my $conn = mocked IO::Socket::Async, returning => { Supply => server-supply($supplier) };
-    my $sc   = mocked IO::Socket::Async, returning => { connect => Promise.kept: $conn };
+    my $conn = mocked MockSocket, returning => { Supply => server-supply($supplier) };
+    my $sc   = mocked MockSocket, returning => { connect => Promise.kept: $conn };
     my $nats = Nats.new: :socket-class($sc);
     await $nats.start;
 
@@ -28,7 +28,7 @@ plan 5;
 {
     my Supplier $supplier .= new;
     # Reply as soon as the request is published, before anyone taps the returned supply
-    my $conn = mocked IO::Socket::Async,
+    my $conn = mocked MockSocket,
         returning  => { Supply => server-supply($supplier) },
         overriding => {
             print => -> $cmd {
@@ -39,7 +39,7 @@ plan 5;
                 }
             }
         };
-    my $sc   = mocked IO::Socket::Async, returning => { connect => Promise.kept: $conn };
+    my $sc   = mocked MockSocket, returning => { connect => Promise.kept: $conn };
     my $nats = Nats.new: :socket-class($sc);
     await $nats.start;
 
@@ -52,8 +52,8 @@ plan 5;
 # Test 3: Backward compatible — without :timeout still works
 {
     my Supplier $supplier .= new;
-    my $conn = mocked IO::Socket::Async, returning => { Supply => server-supply($supplier) };
-    my $sc   = mocked IO::Socket::Async, returning => { connect => Promise.kept: $conn };
+    my $conn = mocked MockSocket, returning => { Supply => server-supply($supplier) };
+    my $sc   = mocked MockSocket, returning => { connect => Promise.kept: $conn };
     my $nats = Nats.new: :socket-class($sc);
     await $nats.start;
 

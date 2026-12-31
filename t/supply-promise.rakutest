@@ -48,8 +48,8 @@ use MockServer;
     use Nats::Message;
 
     my Supplier $supplier .= new;
-    my $conn = mocked IO::Socket::Async, returning => { Supply => server-supply($supplier) };
-    my $sc   = mocked IO::Socket::Async, returning => { connect => Promise.kept: $conn };
+    my $conn = mocked MockSocket, returning => { Supply => server-supply($supplier) };
+    my $sc   = mocked MockSocket, returning => { connect => Promise.kept: $conn };
     my $nats = Nats.new: :socket-class($sc);
     await $nats.start;
 

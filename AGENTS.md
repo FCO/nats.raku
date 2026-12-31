@@ -121,6 +121,10 @@ CI and Automation
   - Ensure tests pass locally before pushing.
 - Badges and metadata defined via `dist.ini`; leave publishing steps to maintainers.
 
+- Other compilers: the `other-compilers` job runs the tests on Raku++ (`rakupp`) and mutsu.
+  - The files that are known to fail are listed on `.github/<compiler>-failures.txt`; only the others break the build.
+  - Locally: `.github/other-compilers.sh rakupp .github/rakupp-failures.txt`.
+
 Cursor / Copilot Rules
 - No Cursor rules found in `.cursor/rules/` or `.cursorrules`.
 - No Copilot instructions found in `.github/copilot-instructions.md`.

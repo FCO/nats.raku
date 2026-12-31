@@ -20,11 +20,11 @@ my $payload-global;
 {
     my Supplier $supplier .= new;
     my $printed;
-    my $conn         = mocked IO::Socket::Async, overriding => {
+    my $conn         = mocked MockSocket, overriding => {
         Supply => -> | { server-supply($supplier) },
         print  => -> $s { $printed = $s },
     };
-    my $socket-class = mocked IO::Socket::Async, returning => { connect => Promise.kept: $conn };
+    my $socket-class = mocked MockSocket, returning => { connect => Promise.kept: $conn };
     my $nats = Nats.new: :$socket-class;
     await $nats.start;
 
