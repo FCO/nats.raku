@@ -1,0 +1,168 @@
+use Test;
+use lib 'lib', 't/lib';
+use Nats;
+use NatsServer;
+
+# Based on kv_test.go, from nats.go, and kv_tests, from async-nats
+
+plan :skip-all("needs a nats-server") unless NatsServer.available;
+
+my $server = NatsServer.new(:jetstream).start;
+END .clean with $server;
+my $nats = $server.client;
+
+sub eventually(&check, Str $name) {
+    for ^50 { last if check; sleep .1 }
+    ok check(), $name
+}
+
+subtest "basics" => {
+    my $kv = await $nats.kv("basic", :5history).create;
+    isa-ok $kv, Nats::KV, "create emits the bucket";
+    is $kv.put("name", "derek"), 1, "put returns the revision";
+    given $kv.get: "name" {
+        is .value,     "derek", "value";
+        is .revision,  1,       "revision";
+        is .key,       "name",  "key";
+        is .bucket,    "basic", "bucket";
+        is .operation, "PUT",   "operation";
+        ok abs(.created.Instant - now) < 10, "created";
+    }
+    nok $kv.get("other").defined, "key that doesn't exist";
+    $kv.delete: "name";
+    nok $kv.get("name").defined, "deleted";
+    is $kv.put("name", "ivan", :new), 3, "new over a deleted one";
+    throws-like { $kv.put: "name", "x", :new }, Nats::Error::API, "it already exists";
+    is $kv.put("name", "rip", :3revision), 4, "right revision";
+    throws-like { $kv.put:    "name", "x", :3revision }, Nats::Error::API, "put with an old revision";
+    throws-like { $kv.delete: "name",      :3revision }, Nats::Error::API, "delete with an old revision";
+    is $kv.put("age", "22", :new), 5, "new key";
+    is $kv.get("name", :3revision).value, "ivan", "old revision";
+    nok $kv.get("age", :3revision).defined, "revision of another key";
+    is-deeply $kv.get("name", :1revision).value, "derek", "the first one";
+    $kv.put: "bin", Buf.new(0, 255);
+    is-deeply $kv.get("bin").data.list, (0, 255), "binary";
+    $kv.put: "json", '{"a": 1}';
+    is $kv.get("json").json<a>, 1, "json";
+    throws-like { $kv.put: $_, "x" }, Nats::Error, "invalid key: '$_'" for "", ".a", "a.", "a b", "a*", ">";
+    throws-like { $nats.kv: $_ },     Nats::Error, "invalid bucket: '$_'" for "", "a.b", "a b";
+    is $nats.kv("basic").get("age").value, "22", "without create";
+    await $kv.destroy;
+    throws-like { await $kv.info }, Nats::Error::API, "destroy";
+}
+
+subtest "as a hash" => {
+    my $kv = await $nats.kv("hash").create;
+    $kv<a> = "1";
+    is $kv<a>, "1", "get";
+    nok $kv<b>.defined, "doesn't exist";
+    ok $kv<a>:exists,  ":exists";
+    nok $kv<b>:exists, ":!exists";
+    $kv<b.c> = "2";
+    is-deeply $kv<a b.c>, ("1", "2"), "slice";
+    is $kv<a>:delete, "1", ":delete";
+    nok $kv<a>:exists, "deleted";
+    is-deeply $kv.keys.List, ("b.c",), "keys";
+}
+
+subtest "history" => {
+    my $kv = await $nats.kv("history", :10history).create;
+    $kv.put: "age", $_ for ^50;
+    $kv.put: "other", "x";
+    my @entries = $kv.entries: "age";
+    is-deeply @entries>>.value, [(40..^50)>>.Str], "the last ones";
+    is-deeply @entries>>.revision, [41..50], "revisions";
+    $kv.delete: "age";
+    is $kv.entries("age").tail.operation, "DEL", "delete keeps the history";
+    $kv.purge: "age";
+    is-deeply $kv.entries("age")>>.operation, ("PURGE",), "purge doesn't";
+    is $kv.entries("nope").elems, 0, "key that doesn't exist";
+    throws-like { $nats.kv: "x", :65history }, Nats::Error, "history has a limit";
+}
+
+subtest "keys" => {
+    my $kv = await $nats.kv("keys").create;
+    is $kv.keys.elems, 0, "empty";
+    $kv.put: $_, "x" for <a.1 a.2 b.1 c>;
+    $kv.put: "c", "y";
+    $kv.delete: "b.1";
+    is-deeply $kv.keys.sort.List, <a.1 a.2 c>, "all";
+    is-deeply $kv.keys("a.*").sort.List, <a.1 a.2>, "filtered";
+    is-deeply $kv.keys("a.1", "c").sort.List, <a.1 c>, "many filters";
+    $kv.purge-deletes: :0keep;
+    is $kv.entries("b.1").elems, 0, "purge-deletes";
+}
+
+subtest "watch" => {
+    my $kv = await $nats.kv("watch", :5history).create;
+    $kv.put: "a", "0";
+    $kv.put: "a", "1";
+    $kv.put: "b", "2";
+    my (@all, @a, @history, @new, @values, @meta);
+    my @taps =
+        $kv.supply.tap({ @all.push: $_ }),
+        $kv.supply("a").tap({ @a.push: $_ }),
+        $kv.supply(:history).tap({ @history.push: $_ }),
+        $kv.supply(:updates-only).tap({ @new.push: $_ }),
+        $kv.supply(:ignore-deletes).tap({ @values.push: $_ }),
+        $kv.supply(:meta-only).tap({ @meta.push: $_ });
+    eventually { @all & @values & @meta == 2 && @history == 3 && @a == 1 }, "what already existed";
+    is @all.tail.pending, 0, "the last one has nothing pending";
+    eventually { $kv.stream.consumers.list == 6 }, "everybody is watching";
+    $kv.put: "a", "3";
+    $kv.delete: "b";
+    eventually { @all == 4 && @new == 2 && @values == 3 }, "changes";
+    is-deeply @all>>.key, [<a b a b>], "keys";
+    is-deeply @all>>.operation, [<PUT PUT PUT DEL>], "operations";
+    is-deeply @a>>.value, ["1", "3"], "only one key";
+    is @meta.head.value, "", "meta-only";
+    .close for @taps;
+
+    react {
+        whenever $kv { is .key, "a", "whenever bucket"; done }
+        whenever Promise.in: 5 { flunk "whenever"; done }
+    }
+}
+
+subtest "ttl" => {
+    my $kv = await $nats.kv("ttl", :1ttl).create;
+    $kv<a> = "1";
+    is $kv<a>, "1", "before";
+    eventually { !$kv<a>.defined }, "after";
+
+    my $marked = await $nats.kv("marked", :5limit-marker-ttl).create;
+    my @seen;
+    my $tap = $marked.supply.tap: { @seen.push: $_ }
+    $marked.put: "a", "x", :1ttl;
+    eventually { @seen == 2 }, "ttl of a key";
+    is @seen.tail.operation, "PURGE", "marker";
+    lives-ok { $marked.purge: "a", :1ttl }, "purge with a ttl";
+    $tap.close;
+}
+
+subtest "configuration" => {
+    my $kv = await $nats.kv("config", :description<d>, :100max-value-size, :compression, :storage<memory>, :metadata{ :a<b> }).create;
+    my %config = (await $kv.info).json<config>;
+    is %config<max_msg_size>, 100, "max-value-size";
+    is %config<compression>, "s2", "compression";
+    is %config<storage>, "memory", "storage";
+    ok %config<deny_delete> && %config<allow_direct> && %config<allow_rollup_hdrs>, "like the other clients do";
+    throws-like { $kv.put: "a", "x" x 200 }, Nats::Error::API, "too big";
+    await $nats.kv("config", :description<other>, :storage<memory>).update;
+    is (await $kv.info).json<config><description>, "other", "update";
+}
+
+subtest "mirror and sources" => {
+    my $origin = await $nats.kv("origin").create;
+    $origin<a> = "1";
+    my $mirror = await $nats.kv("mirror", :mirror{ :name<origin> }).create;
+    eventually { $mirror<a> eq "1" }, "mirror";
+    $mirror<b> = "2";
+    is $origin<b>, "2", "writes go to the origin";
+    my $all = await $nats.kv("all", :sources["origin"]).create;
+    eventually { $all<a> eq "1" }, "sources";
+    is-deeply $all.keys.sort.List, <a b>, "with the keys in this bucket";
+}
+
+$nats.stop;
+done-testing;

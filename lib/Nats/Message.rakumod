@@ -1,4 +1,5 @@
 use JSON::Fast;
+use Nats::Error;
 use Nats::Replyable;
 use Nats::JetStream::Ackable;
 unit class Nats::Message;
@@ -6,31 +7,57 @@ unit class Nats::Message;
 has Str  $.subject;
 has UInt $.sid;
 has Str  $.payload;
+has Blob $.data;
 has      %.headers;
+has UInt $.status;
+has Str  $.description;
 has      $.nats where { .^can('publish') }
 
-method TWEAK(:$reply-to) {
-    # Add reply and JetStream ack helpers when we have a reply subject
-    if $reply-to {
-        self does Nats::Replyable($reply-to) if self !~~ Nats::Replyable;
-        self does Nats::JetStream::Ackable   if self !~~ Nats::JetStream::Ackable;
+submethod TWEAK(:$reply-to, UInt :$hsize) {
+    with $reply-to {
+        self does Nats::Replyable($_)      if self !~~ Nats::Replyable;
+        self does Nats::JetStream::Ackable if .starts-with: '$JS.ACK.';
     }
-    # Try to parse headers if payload includes NATS/1.0 header block
-    if $!payload.starts-with('NATS/1.0') {
-        my ($head, $body) = $!payload.split(/\n\n/, 2);
-        my %h;
-        for $head.lines.skip -> $line {
-            next unless $line.chars;
-            my ($k, $v) = $line.split(':', 2);
-            next unless $v.defined;
-            %h{$k.trim} //= [];
-            %h{$k.trim}.push: $v.trim;
-        }
-        %.headers = %h;
-        $!payload = $body // $!payload;
+    if $hsize {
+        self!parse-headers: $!data.subbuf(0, $hsize).decode;
+        $!data .= subbuf: $hsize;
+    } elsif $!payload.defined && $!payload.starts-with: 'NATS/1.0' {
+        my ($head, $body) = $!payload.split: /\n\n/, 2;
+        self!parse-headers: $head;
+        $!payload = $_ with $body;
     }
 }
 
-method json() {
-    from-json($!payload);
+method !parse-headers(Str $_) {
+    my ($first, @lines) = .lines;
+    if $first ~~ /^ 'NATS/1.0' \h+ $<status>=[\d+] \h* $<description>=[\N*]/ {
+        $!status      = +$<status>;
+        $!description = ~$<description>;
+    }
+    for @lines.grep: *.contains: ':' {
+        my ($key, $value) = .split: ':', 2;
+        %!headers{$key.trim}.push: $value.trim;
+    }
+}
+
+# Bytes that aren't valid UTF-8 don't get lost, but .data is the way to read a binary payload
+method payload { $!payload //= (try $!data.decode) // $!data.decode: 'utf8-c8' }
+method data    { $!data    //= $!payload.encode }
+
+method header(Str $name) { .head with %!headers{$name} }
+
+method json() { from-json $.payload }
+
+# The error, if that's what this message is: a status or an answer from the JetStream API
+method error {
+    return Nats::Error::NoResponders.new: :message("There is nobody to answer") if $!status && $!status == 503;
+    return Nats::Error::API.new: :code($!status), :message($!description)       if $!status && $!status >= 400;
+    return unless $.payload.contains: '"error"';
+    with (try $.json) {
+        when Associative {
+            with .<error> {
+                Nats::Error::API.new: :message(.<description>), :code(.<code>), |(:err-code($_) with .<err_code>)
+            }
+        }
+    }
 }

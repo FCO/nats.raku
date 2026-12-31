@@ -3,7 +3,8 @@
 use Test;
 use Test::Mock;
 
-use lib 'lib';
+use lib 'lib', 't/lib';
+use MockServer;
 
 use Nats;
 use Nats::Message;
@@ -20,7 +21,7 @@ my $payload-global;
     my Supplier $supplier .= new;
     my $printed;
     my $conn         = mocked IO::Socket::Async, overriding => {
-        Supply => -> { $supplier.Supply },
+        Supply => -> | { server-supply($supplier) },
         print  => -> $s { $printed = $s },
     };
     my $socket-class = mocked IO::Socket::Async, returning => { connect => Promise.kept: $conn };

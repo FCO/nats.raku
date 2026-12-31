@@ -3,10 +3,10 @@ unit role Nats::Replyable;
 
 has Str  $.reply-to;
 
-method reply(Str() $payload = "") {
-    $.nats.publish: $!reply-to, $payload
+method reply($payload = "", |c) {
+    $.nats.publish: $!reply-to, $payload, |c
 }
 
-method reply-json(\json) {
-    $.nats.publish: $!reply-to, to-json json
+method reply-json(\json, |c) {
+    $.nats.publish: $!reply-to, to-json(json), |c
 }

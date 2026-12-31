@@ -1,0 +1,136 @@
+use Test;
+use lib 'lib', 't/lib';
+use Nats;
+use NatsServer;
+
+# Based on object_test.go, from nats.go, and object_store, from async-nats
+
+plan :skip-all("needs a nats-server") unless NatsServer.available;
+
+my $server = NatsServer.new(:jetstream).start;
+END .clean with $server;
+my $nats = $server.client;
+my $data = Buf.new: (^256).roll: 300_000;
+
+sub eventually(&check, Str $name) {
+    for ^50 { last if check; sleep .1 }
+    ok check(), $name
+}
+
+sub chunks($store) { +(await $store.stream.info(:subjects-filter("\$O.{ $store.bucket }.C.>"))).json<state><subjects> }
+
+subtest "basics" => {
+    my $store = await $nats.object-store("basic", :description<test>).create;
+    isa-ok $store, Nats::ObjectStore, "create emits the store";
+    my $info = $store.put: "blob", $data, :description<random>, :metadata{ :a<b> }, :headers{ :X["1"] };
+    is $info.size, 300_000, "size";
+    is $info.chunks, 3, "chunks";
+    ok $info.digest.starts-with("SHA-256="), "digest";
+    is-deeply $store.slurp("blob", :bin).list, $data.list, "content";
+    given $store.info: "blob" {
+        is .description, "random", "description";
+        is .metadata<a>, "b", "metadata";
+        is-deeply .headers<X>, ["1"], "headers";
+        is .digest, $info.digest, "digest";
+        ok abs(.mtime.Instant - now) < 10, "mtime";
+    }
+    nok $store.info("nope").defined, "info of what doesn't exist";
+    throws-like { $store.slurp:  "nope" }, Nats::Error, "get of what doesn't exist";
+    throws-like { $store.delete: "nope" }, Nats::Error, "delete of what doesn't exist";
+
+    $store.put: "blob", "now it's text: ação";
+    is $store.slurp("blob"), "now it's text: ação", "replaced";
+    is chunks($store), 1, "the old chunks are removed";
+    $store.put: "empty", "";
+    is $store.slurp("empty"), "", "empty";
+    $store.put: "small chunks", "abcdefghij", :3chunk-size;
+    is $store.info("small chunks").chunks, 4, "chunk-size";
+    is $store.get("small chunks").list>>.decode, <abc def ghi j>, "each chunk";
+
+    $store.delete: "blob";
+    nok $store.info("blob").defined, "deleted";
+    ok $store.info("blob", :show-deleted).deleted, "show-deleted";
+    is-deeply $store.list>>.name.sort.List, ("empty", "small chunks"), "list";
+    is $store.list(:show-deleted).elems, 3, "list with the deleted ones";
+    await $store.destroy;
+    throws-like { await $store.stream.info }, Nats::Error::API, "destroy";
+}
+
+subtest "files and supplies" => {
+    my $store = await $nats.object-store("files", :compression).create;
+    my $file = $*TMPDIR.add: "nats-raku-object-$*PID";
+    my $copy = $*TMPDIR.add: "nats-raku-copy-$*PID";
+    LEAVE .unlink for $file, $copy;
+    $file.spurt: $data;
+    is $store.put($file).name, $file.basename, "a file";
+    $store.download: $file.basename, $copy;
+    ok $copy.slurp(:bin) eq $data, "download";
+    $store.put: "handle", $file.open: :bin;
+    is $store.info("handle").size, 300_000, "a handle";
+    $store.put: "supply", Supply.from-list: "ab".encode, "cd".encode;
+    is $store.slurp("supply"), "abcd", "a supply";
+    throws-like { $store.put: "bad", supply { emit "ab".encode; die "oops" } }, Exception, "a supply that fails", :message(/oops/);
+    nok $store.info("bad").defined, "isn't stored";
+    my $size = 0;
+    react whenever $store.get: "handle" { $size += .bytes }
+    is $size, 300_000, "get in a react";
+}
+
+subtest "as a hash" => {
+    my $store = await $nats.object-store("hash").create;
+    $store<a> = "content";
+    is $store<a>.decode, "content", "get";
+    ok $store<a>:exists, ":exists";
+    is-deeply $store.keys.List, ("a",), "keys";
+    $store<a>:delete;
+    nok $store<a>.defined, "delete";
+}
+
+subtest "links and changes" => {
+    my $store = await $nats.object-store("links").create;
+    my $other = await $nats.object-store("other").create;
+    my $info  = $store.put: "a", "content";
+    $store.link: "link", $info;
+    is $store.slurp("link"), "content", "link";
+    is $store.slurp("far"), "far away", "to another store" given $store.link: "far", $other.put: "b", "far away";
+    $store.link: "store", $other;
+    throws-like { $store.slurp: "store" }, Nats::Error, "a link to a store has no content";
+    throws-like { $store.link: "x", $store.info: "link" }, Nats::Error, "link to a link";
+    throws-like { $store.link: "a", $info }, Nats::Error, "over an object";
+
+    $store.update-info: "a", :description<new>;
+    is $store.info("a").description, "new", "description";
+    $store.update-info: "a", :name<renamed>;
+    is $store.slurp("renamed"), "content", "renamed";
+    nok $store.info("a").defined, "the old name";
+    throws-like { $store.update-info: "renamed", :name<far> }, Nats::Error, "name that already exists";
+
+    await $store.seal;
+    throws-like { $store.put: "late", "x" }, Nats::Error, "sealed";
+}
+
+subtest "corrupted" => {
+    my $store = await $nats.object-store("bad").create;
+    my $info  = $store.put: "a", "content";
+    await $store.stream.purge: :filter("\$O.bad.C.{ $info.nuid }");
+    await $nats.publish: "\$O.bad.C.{ $info.nuid }", "CONTENT", :ack;
+    throws-like { $store.slurp: "a" }, Nats::Error, "the digest is checked", :message(/corrupted/);
+    await $store.stream.purge: :filter("\$O.bad.C.{ $info.nuid }");
+    throws-like { $store.slurp: "a" }, Nats::Error, "without the chunks";
+}
+
+subtest "watch" => {
+    my $store = await $nats.object-store("watch").create;
+    $store<a> = "1";
+    my @seen;
+    my $tap = $store.supply.tap: { @seen.push: $_ }
+    eventually { @seen == 1 }, "what already existed";
+    $store<b> = "2";
+    $store<a>:delete;
+    eventually { @seen == 3 }, "changes";
+    is-deeply @seen.map({ .name, .deleted }).List, (("a", False), ("b", False), ("a", True)), "what happened";
+    $tap.close;
+}
+
+$nats.stop;
+done-testing;

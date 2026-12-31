@@ -6,7 +6,8 @@ use Test::Mock;
 # These tests check the default URL
 %*ENV<NATS_URL>:delete;
 
-use lib 'lib';
+use lib 'lib', 't/lib';
+use MockServer;
 
 use Nats;
 use Nats::Subscription;
@@ -19,7 +20,7 @@ can-ok Nats, 'supply';
 
 my Supplier $supplier .= new;
 
-my $conn         = mocked IO::Socket::Async, returning => { Supply => $supplier.Supply }
+my $conn         = mocked IO::Socket::Async, returning => { Supply => server-supply($supplier) }
 my $socket-class = mocked IO::Socket::Async, returning => { connect => Promise.kept: $conn }
 
 my $nats = Nats.new: :$socket-class;

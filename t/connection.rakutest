@@ -1,0 +1,304 @@
+use Test;
+use lib 'lib', 't/lib';
+use Nats;
+use NatsServer;
+
+# Based on the tests of nats.go (basic, conn, sub, reconnect, drain, headers) and async-nats (client_tests)
+
+plan :skip-all("needs a nats-server") unless NatsServer.available;
+
+my $server = NatsServer.new(:config("max_payload: 1024")).start;
+END .clean with $server;
+
+sub collect($supply) { my @got; $supply.tap: { @got.push: $_ }; @got }
+sub eventually(&check, Str $name) {
+    for ^50 { last if check; sleep .1 }
+    ok check(), $name
+}
+
+subtest "payloads" => {
+    my $nats = $server.client;
+    my @got := collect $nats.subscribe("payload").supply;
+    my $binary = Buf.new: |^256;
+    $nats.publish: "payload", $_ for "", "\r\n", "a\r\nb\n", "ação ✅", $binary, "e\x[301]", "last";
+    eventually { @got == 7 }, "everything arrived";
+    is-deeply @got[^4]>>.payload, ("", "\r\n", "a\r\nb\n", "ação ✅"), "text";
+    is-deeply @got[4].data.list, $binary.list, "binary";
+    is @got[5].payload, "é", "combining characters";
+    nok @got[6].status.defined, "no status";
+    $nats.stop;
+}
+
+subtest "headers" => {
+    my $nats = $server.client;
+    my @got := collect $nats.subscribe("headers").supply;
+    $nats.publish: "headers", "hi", :headers{ :One("1"), :Two[<a b>], :lower<x> };
+    $nats.publish: "headers", "", :headers{ :Only<header> };
+    $nats.publish: "headers", Buf.new(0, 255), :headers{ :Bin<1> };
+    eventually { @got == 3 }, "everything arrived";
+    is-deeply @got[0].headers, { :One["1"], :Two[<a b>], :lower[<x>] }, "all the values, preserving the case";
+    is @got[0].header("Two"), "a", "first value";
+    is @got[0].payload, "hi", "payload";
+    is @got[1].payload, "", "empty payload";
+    is-deeply @got[2].data.list, (0, 255), "binary payload";
+    throws-like { $nats.publish: "headers", "", :headers{ :A("x\r\nB: y") } }, Nats::Error, "no line breaks";
+    $nats.stop;
+}
+
+subtest "subjects" => {
+    my $nats = $server.client;
+    my @got := collect $nats.subscribe(">").supply;
+    my @subjects = <a=b/c:d é.ü -a- $x.y a--b>;
+    $nats.publish: $_ for @subjects;
+    eventually { @got == @subjects }, "unusual subjects";
+    is-deeply @got>>.subject, @subjects, "the same subjects";
+    throws-like { $nats.publish:   $_ }, Nats::Error, "publish: '$_' is invalid"   for "", "a b", "a..b", ".a", "a.", "a\r\nPING";
+    throws-like { $nats.subscribe: $_ }, Nats::Error, "subscribe: '$_' is invalid" for "", "a b", "a..b";
+    $nats.stop;
+}
+
+subtest "max payload" => {
+    my $nats = $server.client;
+    lives-ok { $nats.publish: "big", "x" x 1024 }, "on the limit";
+    throws-like { $nats.publish: "big", "x" x 1025 }, Nats::Error, "over the limit";
+    is $nats.info<max_payload>, 1024, "info from the server";
+    $nats.stop;
+}
+
+subtest "unsubscribe" => {
+    my $nats = $server.client;
+    my $sub = $nats.subscribe: "unsub";
+    my @got := collect $sub.supply;
+    $nats.publish: "unsub", "1";
+    await $nats.flush;
+    eventually { @got == 1 }, "received";
+    $sub.unsubscribe;
+    $nats.publish: "unsub", "2";
+    await $nats.flush;
+    await $sub.closed;
+    is @got.elems, 1, "nothing after the unsubscribe";
+    lives-ok { $sub.unsubscribe }, "twice";
+
+    my $limited = $nats.subscribe: "limited", :3max-messages;
+    my @limited := collect $limited.supply;
+    $nats.publish: "limited", $_ for ^5;
+    await $limited.closed;
+    is-deeply @limited>>.payload, ["0", "1", "2"], "ends after :max-messages";
+
+    my $later = $nats.subscribe: "later";
+    my @later := collect $later.supply;
+    $nats.publish: "later", $_ for ^2;
+    await $nats.flush;
+    $later.unsubscribe: :4max-messages;
+    $nats.publish: "later", $_ for 2..^6;
+    await $later.closed;
+    is @later.elems, 4, "the messages before the unsubscribe also count";
+    $nats.stop;
+}
+
+subtest "request" => {
+    my $nats = $server.client;
+    $nats.subscribe("echo").supply.tap: { .reply: "echo: { .payload }", :headers{ :X<1> } }
+    $nats.subscribe("many").supply.tap: -> $msg { $msg.reply: $_ for ^3 }
+    $nats.subscribe("nested").supply.tap: { .reply: (await $nats.request: "echo", "nested").payload }
+    $nats.subscribe("silent");
+    $nats.subscribe("json").supply.tap: { .reply-json: %( :got(.json<a>) ) }
+
+    my $response = await $nats.request: "echo", "hi";
+    is $response.payload, "echo: hi", "answer";
+    is $response.header("X"), "1", "header of the answer";
+    is (await $nats.request: "json", '{"a": 42}').json<got>, 42, "json";
+    is (await $nats.request: "nested").payload, "echo: nested", "a request inside of the handler of another one";
+    is $nats.request("many", :3max-messages).list>>.payload, <0 1 2>, "many answers";
+    is $nats.request("many", :0max-messages, :timeout(.5)).list>>.payload, <0 1 2>, "everything until the timeout";
+    is (await Promise.allof: my @all = (^50).map: -> $i { start (await $nats.request: "echo", $i).payload }), True, "simultaneous requests";
+    is-deeply @all>>.result, (^50).map({ "echo: $_" }).Array, "each one with its answer";
+
+    my $start = now;
+    throws-like { await $nats.request: "nobody", :5timeout }, Nats::Error::NoResponders, "no responders";
+    ok now - $start < 2, "without waiting for the timeout";
+    throws-like { await $nats.request: "silent", :timeout(.3) }, Nats::Error::Timeout, "timeout";
+    $nats.stop;
+}
+
+subtest "options" => {
+    my $nats = $server.client: :!echo, :name<test>, :inbox-prefix<_MINE>;
+    my $other = $server.client;
+    my @got := collect $nats.subscribe("no.echo").supply;
+    await $nats.flush;
+    $nats.publish: "no.echo", "mine";
+    await $nats.flush;
+    $other.publish: "no.echo", "other";
+    eventually { @got == 1 }, "received only one";
+    is @got.head.payload, "other", "from the other connection";
+    ok $nats.inbox.starts-with("_MINE."), "inbox prefix";
+    ok (await $nats.rtt) > 0, "rtt";
+    is $nats.stats<out-msgs>, 1, "stats out";
+    is $nats.stats<in-msgs>,  1, "stats in";
+    .stop for $nats, $other;
+
+    my $verbose = $server.client: :verbose, :pedantic;
+    lives-ok { $verbose.publish: "x"; await $verbose.flush }, "verbose and pedantic";
+    $verbose.stop;
+}
+
+subtest "connection errors" => {
+    throws-like { await Nats.new(:servers["nats://127.0.0.1:1"]).start }, Nats::Error, "nobody listening";
+    my $listener = IO::Socket::Async.listen("127.0.0.1", 0).tap: -> $ { };
+    my $port = await $listener.socket-port;
+    throws-like { await Nats.new(:servers["nats://127.0.0.1:$port"], :connect-timeout(.5)).start }, Nats::Error::Timeout, "no INFO";
+    $listener.close;
+    my $nats = Nats.new: :servers["nats://127.0.0.1:1", $server.url], :!randomize;
+    await $nats.start;
+    is $nats.connected-to.port, $server.port, "tries the next server";
+    $nats.stop;
+    is $nats.status, "closed", "closed";
+    throws-like { $nats.publish: "x" }, Nats::Error::Closed, "publish after the stop";
+    lives-ok { $nats.stop }, "stop twice";
+}
+
+subtest "slow consumer" => {
+    my $nats = $server.client;
+    my @slow := collect $nats.events.grep: *.key eq "slow-consumer";
+    my $gate = Promise.new;
+    my $sub  = $nats.subscribe: "slow", :5max-pending;
+    my $count = 0;
+    $sub.supply.tap: { await $gate; $count++ }
+    $nats.publish: "slow", $_ for ^20;
+    await $nats.flush;
+    is $sub.dropped, 15, "dropped what it couldn't handle";
+    is @slow.head.value, $sub, "slow-consumer event";
+    $gate.keep;
+    eventually { $count == 5 }, "handled the others";
+    is $sub.pending, 0, "nothing pending";
+    $nats.stop;
+}
+
+subtest "drain" => {
+    my $nats  = $server.client;
+    my $other = $server.client;
+    my @got;
+    $nats.subscribe("drain").supply.tap: { sleep .01; @got.push: .payload; $nats.publish: "drained", .payload }
+    my @drained := collect $other.subscribe("drained").supply;
+    await $other.flush;
+    await $nats.flush;
+    $other.publish: "drain", $_ for ^30;
+    await $other.flush;
+    await $nats.drain;
+    is @got.elems, 30, "handled everything";
+    is $nats.status, "closed", "and closed";
+    eventually { @drained == 30 }, "sent what was published by the handlers";
+
+    my $sub = $other.subscribe: "one";
+    my @one := collect $sub.supply;
+    $other.publish: "one", $_ for ^10;
+    await $sub.drain;
+    is @one.elems, 10, "drain of a subscription";
+    $other.publish: "one", "after";
+    await $other.flush;
+    is @one.elems, 10, "nothing after it";
+    is $other.status, "connected", "still connected";
+    $other.stop;
+}
+
+subtest "reconnect" => {
+    my $flaky = NatsServer.new.start;
+    LEAVE .clean with $flaky;
+    my $nats = $flaky.client: :reconnect-wait(.1), :100max-reconnects;
+    my @events := collect $nats.events;
+    my @got    := collect $nats.subscribe("re").supply;
+    my @queue  := collect $nats.subscribe("re", :queue<q>).supply;
+    my $limited = $nats.subscribe: "re", :3max-messages;
+    my @limited := collect $limited.supply;
+    $nats.publish: "re", "before";
+    await $nats.flush;
+
+    $flaky.stop;
+    eventually { $nats.status eq "reconnecting" }, "noticed that the server is gone";
+    $nats.publish: "re", "offline", :headers{ :A<b> };
+    my @new := collect $nats.subscribe("re").supply;
+    $flaky.start;
+    eventually { @events.first: *.key eq "reconnected" }, "reconnected";
+    $nats.publish: "re", "after";
+    eventually { @got == 3 }, "received everything";
+    is-deeply @got>>.payload,   [<before offline after>], "subscription";
+    is-deeply @queue>>.payload, [<before offline after>], "with a queue";
+    is-deeply @new>>.payload,   [<offline after>], "created while it was offline";
+    await Promise.anyof: $limited.closed, Promise.in: 2;
+    is @limited.elems, 3, ":max-messages counts what was received before";
+    is $nats.stats<reconnects>, 1, "stats";
+    ok @events.first(*.key eq "disconnected"), "disconnected event";
+
+    $nats.force-reconnect;
+    eventually { $nats.stats<reconnects> == 2 }, "forced";
+    $nats.publish: "re", "forced";
+    eventually { @got.tail.payload eq "forced" }, "still works";
+    $nats.stop;
+}
+
+subtest "giving up" => {
+    my $flaky = NatsServer.new.start;
+    my $nats  = $flaky.client: :reconnect-wait(.05), :2max-reconnects;
+    my $small = $flaky.client: :10reconnect-wait, :20reconnect-buffer;
+    my $never = $flaky.client: :!reconnect;
+    my $sub   = $nats.subscribe: "x";
+    $sub.supply;
+    $flaky.clean;
+    eventually { $nats.status eq "closed" }, "after :max-reconnects";
+    await Promise.anyof: $sub.closed, Promise.in: 2;
+    ok $sub.closed, "the subscriptions are closed too";
+    eventually { $never.status eq "closed" }, ":!reconnect";
+    eventually { $small.status eq "reconnecting" }, "waiting";
+    throws-like { $small.publish: "a", "x" x 30 }, Nats::Error, "full buffer";
+    $small.stop;
+}
+
+subtest "retry the first connection" => {
+    my $late = NatsServer.new;
+    my $nats = Nats.new: :servers[$late.url], :retry-connect, :reconnect-wait(.1);
+    my $started = $nats.start;
+    sleep .3;
+    nok $started, "waiting";
+    $late.start;
+    await Promise.anyof: $started, Promise.in: 5;
+    is $nats.status, "connected", "connected";
+    $nats.stop;
+    $late.clean;
+}
+
+subtest "dead connection" => {
+    # Says INFO and answers the first PING, then is silent
+    my $count = 0;
+    my $listener = IO::Socket::Async.listen("127.0.0.1", 0).tap: -> $socket {
+        $count++;
+        $socket.print: "INFO \{}\r\n";
+        my $answered = False;
+        $socket.Supply.tap: { $socket.print: "PONG\r\n" unless $answered++ }
+    }
+    my $nats = Nats.new: :servers["nats://127.0.0.1:{ await $listener.socket-port }"], :ping-interval(.1), :reconnect-wait(.1);
+    await $nats.start;
+    eventually { $count > 1 }, "reconnects when the pings aren't answered";
+    $nats.stop;
+    $listener.close;
+}
+
+subtest "cluster" => {
+    my $a = NatsServer.new;
+    my $b = NatsServer.new;
+    my @routes = (NatsServer.new.port xx 2).map: { "nats://127.0.0.1:$_" }
+    my @started = ($a, $b).kv.map: -> $i, $_ {
+        NatsServer.new: :port(.port), :args["--cluster_name", "test", "--cluster", @routes[$i], "--routes", @routes[1 - $i]]
+    }
+    .start for @started;
+    my $nats = @started[0].client: :reconnect-wait(.1);
+    eventually { $nats.servers > 1 }, "discovered the other server";
+    my @got := collect $nats.subscribe("cluster").supply;
+    @started[0].stop;
+    eventually { $nats.status eq "connected" && $nats.connected-to.port == $b.port }, "moved to the other one";
+    $nats.publish: "cluster", "hi";
+    eventually { @got == 1 }, "still works";
+    $nats.stop;
+    .clean for @started;
+}
+
+done-testing;
