@@ -10,7 +10,7 @@ Project Overview
 - Tests live in `t/*.rakutest` and use `Test` and `Test::Mock`.
 - Examples live in `examples/`.
 - Integration tests live in `integration-tests/1/` using Docker Compose.
-- CI: `.github/workflows/test.yml` uses `JJ/raku-test-action@v2` with coverage.
+- CI: `.github/workflows/test.yml` runs `zef test .` against a real `nats-server` with JetStream.
 
 Environment Variables
 - `NATS_URL`: default server URL used by `Nats.default-url` if set; otherwise `nats://127.0.0.1:4222`.
@@ -34,11 +34,10 @@ Build, Install, Lint, Test
 - Run a Single Test File
   - With prove6: `prove6 -Ilib -v t/message.rakutest`
   - Directly with raku: `raku -Ilib t/message.rakutest`
-- Coverage (CI)
-  - CI runs `JJ/raku-test-action@v2` with `coverage: true`. Locally, prefer the same test commands; coverage tooling is provided by the action in CI.
+- NATS server for `t/integration.rakutest` (skipped unless `NATS_URL` is set)
+  - Same as CI: `docker run -d --network host nats:2.15 -js`
+  - `NATS_URL=nats://localhost:4222 raku -Ilib t/integration.rakutest`
 - Integration Tests
-  - `t/integration.rakutest` needs a live server (`nats-server -js`) and is skipped unless `NATS_URL` is set:
-    `NATS_URL=nats://localhost:4222 raku -Ilib t/integration.rakutest`
   - From `integration-tests/1/`: `docker compose up --build`
   - Container `test` uses `ENTRYPOINT ["raku", "/test.raku"]` and requires `nats` service reachable with `NATS_SERVERS`.
 
@@ -124,7 +123,7 @@ Repository Conventions
 
 CI and Automation
 - CI uses `.github/workflows/test.yml`:
-  - `JJ/raku-test-action@v2` with `coverage: true`.
+  - `Raku/setup-raku@v1`, a `nats:2.15` container with JetStream and `zef test .`.
   - Ensure tests pass locally before pushing.
 - Badges and metadata defined via `dist.ini`; leave publishing steps to maintainers.
 
