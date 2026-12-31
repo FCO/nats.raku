@@ -1,5 +1,8 @@
 unit class Nats::Subscription;
 
+# The end of the messages
+my class End {}
+
 my atomicint $next-sid = 0;
 has Str       $.subject is required;
 has Str       $.queue;
@@ -10,26 +13,53 @@ has           $.nats;
 has UInt      $.delivered = 0;
 has UInt      $.dropped   = 0;
 has atomicint $!pending   = 0;
-has Channel   $!incoming .= new;
+has           @!incoming;
 has Lock      $!lock     .= new;
+has Bool      $!ended     = False;
+has Bool      $!wanted    = False;
 has Bool      $!piping    = False;
 has Promise   $.closed   .= new;
 
 # Keeps the messages until someone taps it
 has Supplier::Preserving $!messages .= new;
 
-# The messages go through a Channel so whoever is tapping the supply
-# never blocks the connection (it can even await for a request)
+# The messages are delivered by another thread, so whoever is tapping the supply never blocks
+# the connection (it can even await for a request). It isn't a Channel because, on Rakudo, closing
+# one can lose what was sent just before it
 method supply(--> Supply) {
-    $!lock.protect: {
-        unless $!piping {
-            $!piping = True;
-            $!incoming.Supply.tap:
-                { $!messages.emit: $_; $!pending⚛-- },
-                done => { $!messages.done; $!closed.keep };
+    $!lock.protect: { $!wanted = True; self!pipe }
+    $!messages.Supply
+}
+
+# Always called with the lock
+method !pipe {
+    return if !$!wanted || $!piping || !@!incoming;
+    $!piping = True;
+    $*SCHEDULER.cue: {
+        while self!next -> ($msg) {
+            if $msg ~~ End {
+                $!messages.done;
+                $!closed.keep
+            } else {
+                $!messages.emit: $msg;
+                $!pending⚛--
+            }
         }
     }
-    $!messages.Supply
+}
+
+# On a list, because the message could be false
+method !next {
+    $!lock.protect: { ($!piping = ?@!incoming) ?? (@!incoming.shift,) !! () }
+}
+
+method !push($msg) {
+    $!lock.protect: {
+        return if $!ended;
+        $!ended = $msg ~~ End;
+        @!incoming.push: $msg;
+        self!pipe
+    }
 }
 
 # whenever calls it, so it's possible to use the subscription directly
@@ -45,15 +75,14 @@ method deliver($msg --> Bool) {
     }
     $!pending⚛++;
     $!delivered++;
-    # It may have been unsubscribed right now
-    try $!incoming.send: $msg;
+    self!push: $msg;
     self.done if $.finished;
     True
 }
 
 method finished { ?($!max-messages && $!delivered >= $!max-messages) }
 
-method done { try $!incoming.close }
+method done { self!push: End.new }
 
 method unsubscribe(UInt :$max-messages) {
     $!nats.unsubscribe: $!sid, |(:$max-messages if $max-messages);

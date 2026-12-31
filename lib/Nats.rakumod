@@ -950,7 +950,7 @@ say %kv<color>;
 whenever %kv { say "{ .key } is now { .value }" }    # the current values and every change
 =end code
 
-The variable can also be the bucket. The connection comes from C<$*NATS>, on the first use:
+The variable can also be the bucket. The connection comes from C<:nats> or from C<$*NATS>, on the first use:
 
 =begin code :lang<raku>
 my $*NATS = $nats;
@@ -958,8 +958,12 @@ my $*NATS = $nats;
 my %kv is Nats::KV["config", :5history];
 await %kv.create;                                    # only if it can be missing
 
-my %other := Nats::KV[$name].new;                    # when the name is on a variable
+my %other := Nats::KV[$name, :$nats].new;            # when the name is on a variable
 =end code
+
+After an C<is>, Raku reads what is between the brackets while it compiles. So the name has to be already known
+there, and C<:$nats> only works with a variable of the main program, on recent Rakudos. Everywhere else use
+C<$*NATS> or C<:=>.
 
 The subscripts accept the options of C<.get>, C<.put> and C<.delete>:
 

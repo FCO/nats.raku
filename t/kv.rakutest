@@ -250,7 +250,6 @@ subtest "is Nats::KV[...]" => {
     my %other := Nats::KV[$name].new;
     %other<b> = "2";
     is %kv<b>, "2", "with the name on a variable";
-    is Nats::KV[$name].new(:$nats)<b>, "2", "with :nats";
 
     sub value { my %kv is Nats::KV["typed"]; %kv<b> }
     is value, "2", "inside of a sub";
@@ -260,6 +259,19 @@ subtest "is Nats::KV[...]" => {
         $second.stop;
     }
     is value, "2", "and not the one of the previous call";
+}
+
+my %with-nats is Nats::KV["typed", :$nats];
+subtest 'Nats::KV[..., :$nats]' => {
+    my $name = "typed";
+    is Nats::KV[$name, :$nats].new<b>, "2", "on the brackets";
+    is Nats::KV[$name].new(:$nats)<b>, "2", "on .new";
+    {
+        my $*NATS = "it isn't used";
+        is Nats::KV[$name, :$nats].new<b>, "2", "it comes before \$*NATS";
+    }
+    if $*RAKU.compiler.version before v2026 { skip "older Rakudos can't see the variable after an is" }
+    else                                    { is %with-nats<b>, "2", "after an is" }
 }
 
 subtest "without a connection" => {
