@@ -2,3 +2,5 @@ Revision history for Nats
 
 {{$NEXT}}
     - Initial version
+    - Reconnection, drain, events, statistics, TLS, WebSocket, and authentication by token, NKey, JWT and creds
+    - JetStream with supplies, transactions, Key-Value, Object Store and Services
