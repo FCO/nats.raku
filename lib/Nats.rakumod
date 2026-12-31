@@ -875,11 +875,9 @@ await $service.stop;                                 # after answering what has 
 =begin code :lang<raku>
 react whenever $nats.start {
     whenever $nats.stream("orders", "orders.>", :max-age(3600)).create {
-        whenever .consumer("worker").create {
-            whenever .supply {
-                say .payload;
-                .ack
-            }
+        whenever .consumer: "worker", :ack-wait(60) {
+            say .payload;
+            .ack
         }
     }
 }
@@ -916,6 +914,7 @@ C<$nats.streams>, C<$nats.stream-names> and C<$nats.account-info> are about the 
 
 =item C<.supply>: keeps asking for messages, or receives them if it has a C<:deliver-subject>
 =item C<.fetch: 10, :5expires>, C<.fetch: 10, :no-wait>, C<.next>: only some messages
+=item listening to a consumer creates it if it doesn't exist, C<.create> is to create it before that. If it already exists it continues from where it was: with only the name it's used as it is, and with different options it quits with a C<Nats::Error::API> instead of changing it
 =item C<.create>, C<.update>, C<.delete>, C<.info>, C<.pause: $seconds>, C<.resume>, C<.reset>, C<.unpin>
 
 =head2 Acks

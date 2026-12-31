@@ -175,11 +175,9 @@ JETSTREAM
 ```raku
 react whenever $nats.start {
     whenever $nats.stream("orders", "orders.>", :max-age(3600)).create {
-        whenever .consumer("worker").create {
-            whenever .supply {
-                say .payload;
-                .ack
-            }
+        whenever .consumer: "worker", :ack-wait(60) {
+            say .payload;
+            .ack
         }
     }
 }
@@ -223,6 +221,8 @@ Nats::Consumer
   * `.supply`: keeps asking for messages, or receives them if it has a `:deliver-subject`
 
   * `.fetch: 10, :5expires`, `.fetch: 10, :no-wait`, `.next`: only some messages
+
+  * listening to a consumer creates it if it doesn't exist, `.create` is to create it before that. If it already exists it continues from where it was: with only the name it's used as it is, and with different options it quits with a `Nats::Error::API` instead of changing it
 
   * `.create`, `.update`, `.delete`, `.info`, `.pause: $seconds`, `.resume`, `.reset`, `.unpin`
 

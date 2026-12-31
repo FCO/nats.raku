@@ -28,6 +28,8 @@ constant CONSUMER-PAUSE    = JS-API ~ '.CONSUMER.PAUSE.%s.%s';
 constant CONSUMER-RESET    = JS-API ~ '.CONSUMER.RESET.%s.%s';
 constant CONSUMER-UNPIN    = JS-API ~ '.CONSUMER.UNPIN.%s.%s';
 
+constant ALREADY-EXISTS = 10148;
+
 # JetStream uses nanoseconds, here everything is in seconds
 constant NANOS     = 1_000_000_000;
 constant DURATIONS = set <max-age duplicate-window subject-delete-marker-ttl ack-wait inactive-threshold
@@ -55,7 +57,7 @@ sub from-api(%options --> Map()) is export {
 # The attributes of an object, without the ones that aren't configuration
 sub to-map($obj --> Map()) {
     my %options = $obj.^attributes(:local)
-        .grep({ .name.substr(2) ∉ <nats stream durable> })
+        .grep({ .name.substr(2) ∉ <nats stream durable exists ready> })
         .map: { .name.substr(2) => .get_value: $obj };
     to-api |%options
 }
@@ -78,6 +80,11 @@ sub paged($nats, Str $subject, Str $key, *%options --> Supply) is export {
 }
 
 class Nats::Consumer {...}
+
+# A consumer from what the server knows about it
+sub existing($nats, Str $stream, % (Str :$name, :%config, *%)) {
+    Nats::Consumer.new: :$nats, :$stream, :durable(%config<durable_name>.defined), |from-api(%config), :$name, :exists
+}
 
 # See https://docs.nats.io/nats-concepts/jetstream/streams for the options
 class Nats::Stream {
@@ -185,9 +192,7 @@ class Nats::Stream {
     multi method consumer(*%config)      { self.consumer: $!nats.unique-id, :!durable, |%config }
 
     method consumers {
-        paged($!nats, CONSUMER-LIST.sprintf($!name), "consumers").map: {
-            Nats::Consumer.new: :$!nats, :stream($!name), :durable(.<config><durable_name>.defined), |from-api(.<config>), :name(.<name>)
-        }
+        paged($!nats, CONSUMER-LIST.sprintf($!name), "consumers").map: { existing $!nats, $!name, $_ }
     }
 
     method consumer-names { paged $!nats, CONSUMER-NAMES.sprintf($!name), "consumers" }
@@ -240,6 +245,7 @@ class Nats::Stream {
                 $last-seen    = now;
                 $consumer-seq = 0;
 
+                whenever $created = $new.create.Promise { }
                 whenever $new.supply: :heartbeats {
                     next unless $new === $consumer;
                     $last-seen = now;
@@ -250,7 +256,6 @@ class Nats::Stream {
                         .emit
                     } else { restart }
                 }
-                whenever $created = $new.create.Promise { }
             }
 
             restart;
@@ -301,6 +306,8 @@ class Nats::Consumer {
     has Str()    @.priority-groups;
     has Str()    $.priority-policy;
     has Real()   $.priority-timeout;
+    has Bool     $!exists is built = False;
+    has Promise  $!ready;
 
     method config(--> Map()) { |self.&to-map, |(:durable_name($!name) if $!durable) }
 
@@ -309,11 +316,45 @@ class Nats::Consumer {
         $!nats.request: $template.sprintf($!stream, $!name), |(to-json %payload if %payload)
     }
 
-    # Emit the consumer when it's done
-    method create { self!request(CONSUMER-CREATE, :stream-name($!stream), :$.config).map: { self } }
-    method update { self!request(CONSUMER-CREATE, :stream-name($!stream), :$.config, :action<update>).map: { self } }
-    method info   { self!request: CONSUMER-INFO   }
-    method delete { self!request: CONSUMER-DELETE }
+    # Emit the consumer when it's done. Listening to a consumer already creates it, .create is only
+    # needed to do it before that
+    method create { ($!ready = self!create).Supply }
+    method update { ($!ready = self!create: :action<update>).Supply }
+    method info   { self!request: CONSUMER-INFO }
+    method delete {
+        $!exists = False;
+        $!ready  = Nil;
+        self!request: CONSUMER-DELETE
+    }
+
+    method !create(*%action --> Promise) {
+        self!request(CONSUMER-CREATE, :stream-name($!stream), :$.config, |%action).map({ self }).Promise
+    }
+
+    # The consumer to listen to, it only asks the server for the first time. It never changes one that
+    # already exists: it has to be the same or, if this one only has a name, it's used as it is
+    method !ready(--> Promise) {
+        return Promise.kept: self if $!exists;
+        return $!ready            if $!ready.defined && $!ready.status !~~ Broken;
+        $!ready = self!create(:action<create>).then: {
+            when .status == Kept { self }
+            .cause.rethrow unless (.cause.?err-code // 0) == ALREADY-EXISTS && self!only-named;
+            existing $!nats, $!stream, (await $.info).json
+        }
+    }
+
+    method !only-named { $.config eqv Nats::Consumer.new(:$!nats, :$!stream, :$!name, :$!durable).config }
+
+    method !listen(&messages --> Supply) {
+        supply {
+            whenever self!ready -> $consumer {
+                whenever messages $consumer {
+                    .emit;
+                    LAST done
+                }
+            }
+        }
+    }
 
     # Until a DateTime or for some seconds
     multi method pause(DateTime $pause-until) { self!request: CONSUMER-PAUSE, :$pause-until }
@@ -329,7 +370,9 @@ class Nats::Consumer {
     # many messages it asks for each time, and it also accepts the options of a pull request:
     # :max-bytes, :group, :priority, :min-pending and :min-ack-pending
     method supply(UInt :$batch = 100, Real :$expires = 30, Real :$idle-heartbeat = $expires / 3, |c --> Supply) {
-        $!deliver-subject ?? self!push: |c !! self!pull: :$batch, :$expires, :$idle-heartbeat, :continuous, |c
+        self!listen: {
+            .deliver-subject ?? $_!push: |c !! $_!pull: :$batch, :$expires, :$idle-heartbeat, :continuous, |c
+        }
     }
 
     method Supply { $.supply }
@@ -337,7 +380,7 @@ class Nats::Consumer {
     # At most $batch messages. Ends before that if there is nothing new after :expires
     # seconds or, with :no-wait, as soon as there are no more messages
     method fetch(UInt $batch = 1, Real :$expires = 5, Bool :$no-wait = False, |c --> Supply) {
-        self!pull: :$batch, |($no-wait ?? :$no-wait !! :$expires), |c
+        self!listen: { $_!pull: :$batch, |($no-wait ?? :$no-wait !! :$expires), |c }
     }
 
     method next(|c --> Supply) { self.fetch: |c }
