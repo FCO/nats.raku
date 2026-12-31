@@ -217,10 +217,13 @@ class Nats::Stream {
     # reconnection...) it continues from where it was. Accepts the options of a consumer
     method supply(Real :$idle-heartbeat = 5, UInt :$opt-start-seq is copy, *%config --> Supply) {
         supply {
-            my ($consumer, $last-seen, $consumer-seq);
+            my ($consumer, $created, $last-seen, $consumer-seq);
+
+            # It can still be being created
+            sub remove($created) { start { try await (await $created).delete } }
 
             sub restart {
-                my $old  = $consumer;
+                remove $_ with $created;
                 my $new  = $consumer = self.consumer:
                     |%config,
                     |%(|(:deliver-policy<by_start_sequence>, :$opt-start-seq with $opt-start-seq)),
@@ -239,15 +242,14 @@ class Nats::Stream {
                         .emit
                     } else { restart }
                 }
-                start { try await $old.delete } if $old;
-                whenever $new.create { }
+                whenever $created = $new.create.Promise { }
             }
 
             restart;
             whenever Supply.interval: $idle-heartbeat, $idle-heartbeat {
                 restart if now - $last-seen > $idle-heartbeat * 2
             }
-            CLOSE { start { try await $consumer.delete } if $consumer }
+            CLOSE remove $created
         }
     }
 

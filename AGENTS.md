@@ -9,8 +9,8 @@ Project Overview
 - Library modules live under `lib/` (e.g., `lib/Nats.rakumod`, `lib/Nats/Message.rakumod`).
 - Tests live in `t/*.rakutest` and use `Test` and `Test::Mock`.
 - Examples live in `examples/`.
-- Integration tests live in `t/integration*.rakutest` and need a NATS server.
-- CI: `.github/workflows/test.yml` runs `zef test .` against a real `nats-server` with JetStream.
+- Most tests start their own `nats-server` (`t/lib/NatsServer.rakumod`), found in the `PATH` or in `NATS_SERVER_BIN`. Without it they are skipped.
+- CI: `.github/workflows/test.yml` runs `zef test .` with a real `nats-server`.
 
 Environment Variables
 - `NATS_URL`: default server URL used by `Nats.default-url` if set; otherwise `nats://127.0.0.1:4222`.
@@ -33,9 +33,7 @@ Build, Install, Lint, Test
 - Run a Single Test File
   - With prove6: `prove6 -Ilib -v t/message.rakutest`
   - Directly with raku: `raku -Ilib t/message.rakutest`
-- NATS server for `t/integration*.rakutest` (skipped unless `NATS_URL` is set)
-  - Same as CI: `docker run -d --network host nats:2.15 -js`
-  - `NATS_URL=nats://localhost:4222 raku -Ilib t/integration.rakutest`
+- The TLS test also needs `openssl` and `IO::Socket::Async::SSL`.
 
 Runtime and Concurrency Notes
 - Starts use asynchronous sockets (`IO::Socket::Async`) and event supplies (`Supply`, `Supplier`).

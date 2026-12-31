@@ -32,7 +32,7 @@ has Str() $.nkey;
 has       $.jwt;
 has IO()  $.creds;
 
-# TLS, with the options of IO::Socket::Async::SSL (:ca-file, :insecure...)
+# TLS, with the options of IO::Socket::Async::SSL (:ca-file, :insecure...), :certificate-file and :private-key-file
 has Bool() $.tls       = False;
 has Bool   $.tls-first = False;
 has        %.tls-options;
@@ -66,6 +66,8 @@ has Tap      $!pinger;
 has Buf      $!buffer   .= new;
 has          %!head;
 has          @!offline;
+has          @!together;
+has Bool     $!together  = False;
 has Promise  $!start;
 has Promise  $!handshake;
 has Promise  @!pongs;
@@ -170,8 +172,14 @@ my role Nudgeable {
 method !upgrade(Str $host) {
     my \SSL = try (require IO::Socket::Async::SSL);
     die Nats::Error.new: :message("Install IO::Socket::Async::SSL to use TLS") if SSL =:= Nil;
-    my $plain = $!socket but Nudgeable;
-    $!socket = await SSL.upgrade-client: $plain, :$host, |%!tls-options;
+    my $plain   = $!socket but Nudgeable;
+    my %options = %!tls-options;
+    my $class   = SSL;
+    with %options<certificate-file>:delete -> $certificate {
+        require Nats::Crypto <&with-certificate>;
+        $class = with-certificate SSL, $certificate, %options<private-key-file>:delete // $certificate;
+    }
+    $!socket = await $class.upgrade-client: $plain, :$host, |%options;
     $plain.nudge;
     $!secure = True;
 }
@@ -474,10 +482,13 @@ method request(
     Real :$timeout      = $jetstream ?? 5 !! Real,
     *%options
 ) {
-    my $sub = self.subscribe: $reply-to, |(:$max-messages if $max-messages);
+    my $sub;
+    self!together: {
+        $sub = self.subscribe: $reply-to, |(:$max-messages if $max-messages);
+        self.publish: $subject, $payload, :$reply-to, |%options;
+    }
     # .supply keeps the responses until someone taps it
     my $responses = $sub.supply;
-    self.publish: $subject, $payload, :$reply-to, |%options;
     my $deadline = Promise.in: $_ with $timeout;
     supply {
         my $received = 0;
@@ -671,7 +682,23 @@ method !keep-for-later($data) {
 }
 
 method !send($data) {
-    $!lock.protect: { $data ~~ Blob ?? $!socket.write: $data !! $!socket.print: $data }
+    $!lock.protect: {
+        return @!together.push: $data if $!together;
+        $data ~~ Blob ?? $!socket.write: $data !! $!socket.print: $data
+    }
+}
+
+# Sends everything in a single write, many small ones would wait for the TCP acks
+method !together(&block) {
+    $!lock.protect: {
+        $!together = True;
+        LEAVE {
+            $!together = False;
+            my @data = @!together.splice;
+            self!send: @data.grep(Blob) ?? [~] @data.map({ $_ ~~ Blob ?? $_ !! .encode }) !! @data.join if @data;
+        }
+        block
+    }
 }
 
 =begin pod
@@ -687,7 +714,7 @@ use Nats;
 
 given Nats.new {
     react whenever .start {
-        whenever .subscribe("bla.ble.bli").supply {
+        whenever .subscribe: "bla.ble.bli" {
             say "Received: { .payload }";
         }
     }
@@ -703,6 +730,10 @@ my $subscriptions = subscriptions {
         say "payload: ", message.payload;
         message.?reply-json: { :status<ok>, :$ble };
     }
+
+    service "calc", :version<1.0.0>, {
+        endpoint -> "sum", Int $a, Int $b { $a + $b }
+    }
 }
 
 my $server = Nats::Client.new: :$subscriptions;
@@ -713,114 +744,222 @@ react whenever signal(SIGINT) { $server.stop; exit }
 
 =head1 DESCRIPTION
 
-Nats is a Raku client for the NATS messaging system. It supports
-core NATS (PUB/SUB, request-reply) and JetStream persistent streams.
+Nats is a Raku client for the NATS messaging system: publish and subscribe, request and
+reply, JetStream, Key-Value, Object Store and Services.
 
-=head1 METHODS
+Everything that waits for the server is a C<Supply> or a C<Promise>, so C<await>, C<react>
+and C<whenever> work everywhere. Subscriptions, consumers, buckets and endpoints can be given
+directly to a C<whenever>. Every time is in seconds.
 
-=head2 new
-
-=begin code :lang<raku>
-my $nats = Nats.new: :servers[@urls];
-=end code
-
-Options:
-=item C<:servers> — array of NATS URLs (default: C<nats://127.0.0.1:4222>)
-=item Debug output: set the C<NATS_DEBUG> environment variable to enable
-
-=head2 start
+=head1 CONNECTION
 
 =begin code :lang<raku>
+my $nats = Nats.new: :servers<nats://one:4222 nats://two:4222>, :name<my-app>;
 await $nats.start;
 =end code
 
-Connects to the NATS server and begins processing messages.
-Returns a Promise kept on connection.
+Without C<:servers> it uses the C<NATS_URL> environment variable or C<nats://127.0.0.1:4222>.
+The URLs can be C<nats://>, C<tls://>, C<ws://> or C<wss://>. C<NATS_DEBUG> shows what is going on.
 
-=head2 publish
+=item C<:user>, C<:password>, C<:token>, C<:nkey> (the seed), C<:jwt>, C<:creds> (a file): authentication. The first three and the C<:jwt> can also be a block, called on each connection
+=item C<:tls>, C<:tls-first>, C<:tls-options>: TLS, it needs C<IO::Socket::Async::SSL> installed. The options go to it: C<:ca-file>, C<:insecure>... For a client certificate use C<:certificate-file> and C<:private-key-file>
+=item C<:!reconnect>, C<:max-reconnects> (-1 is forever), C<:reconnect-wait>, C<:reconnect-jitter>, C<:reconnect-buffer>, C<:retry-connect>: what to do when it loses the connection. What is published meanwhile is sent after the reconnection
+=item C<:connect-timeout>, C<:ping-interval>, C<:max-pings-out>: when to give up on a server
+=item C<:!randomize>, C<:!discover-servers>: how to choose the server
+=item C<:!echo>, C<:max-pending>, C<:inbox-prefix>, C<:js-domain>, C<:verbose>, C<:pedantic>
 
-=begin code :lang<raku>
-$nats.publish: $subject, $payload;
-$nats.publish: $subject, $payload, :reply-to($inbox);
-$nats.publish: $subject, $payload, :headers(%headers);
-$nats.publish: $subject, $payload, :ack, :msg-id($id), :timeout(10);
-=end code
-
-Publishes a message to a subject.
-
-Options:
-=item C<:reply-to> — reply subject for request-reply patterns
-=item C<:headers> — Hash of NATS headers (uses HPUB protocol)
-=item C<:ack> — enable JetStream publish-with-ack (returns C<Nats::Message> or Nil)
-=item C<:msg-id> — deduplication ID (requires :ack)
-=item C<:timeout> — ack timeout in seconds (default: 5)
-
-With C<:headers>, the method uses HPUB (headers publish) which correctly
-counts both header block size and total size in bytes for UTF-8 payloads.
-
-=head2 subscribe
+C<.status>, C<.info>, C<.stats> and C<.connected-to> tell how the connection is, and C<.events>
+is a C<Supply> of what happens to it:
 
 =begin code :lang<raku>
-my $sub = $nats.subscribe: "foo.>";
-my $sub = $nats.subscribe: "bar", :queue<workers>;
-my $sub = $nats.subscribe: "baz", :max-messages(10);
+whenever $nats.events {
+    when *.key eq "reconnected" { say "back on { .value }" }
+    when *.key eq "error"       { note .value              }
+}
 =end code
 
-Creates a subscription. Returns a C<Nats::Subscription>.
+The events are C<connected>, C<disconnected>, C<reconnected>, C<closed>, C<error>, C<lame-duck>,
+C<slow-consumer> and C<discovered>.
 
-Options:
-=item C<:queue> — queue group name
-=item C<:max-messages> — auto-unsubscribe after N messages
+=item C<.stop> closes the connection
+=item C<.drain> closes it after handling everything that has already arrived
+=item C<.flush> is kept when the server has received everything that was sent
+=item C<.rtt> is how long the server takes to answer
+=item C<.force-reconnect> goes to another connection
+
+=head1 PUBLISH AND SUBSCRIBE
+
+=begin code :lang<raku>
+$nats.publish: "foo", "payload";
+$nats.publish: "foo", $blob, :headers{ :Some<header> }, :reply-to<bar>;
+
+whenever $nats.subscribe: "foo.*", :queue<workers> {
+    say .subject, .header("Some"), .payload;   # also .data (Blob), .json and .headers
+}
+
+my $sub = $nats.subscribe: "foo.>", :10max-messages;
+$sub.supply.tap: { ... };
+$sub.unsubscribe;                              # or await $sub.drain
+=end code
 
 =head2 request
 
 =begin code :lang<raku>
-my $supply = $nats.request: "ping", "hello", :headers(%h);
-my $supply = $nats.request: "ping", "hello", :timeout(5);
+say (await $nats.request: "ping", "hello", :2timeout).json;
+$nats.request("who", :0max-messages, :1timeout).tap: { .payload.say };
 =end code
 
-Publishes a request and returns a Supply of response messages.
-A unique inbox is auto-generated for the reply subject.
+A C<Supply> with the answers, by default only one. With C<:0max-messages> it gets everything that
+arrives before the timeout. It quits with C<Nats::Error::NoResponders>, C<Nats::Error::Timeout>
+or, if the answer is an error from a service, C<Nats::Error::Service>.
 
-Options:
-=item C<:headers> — Hash of NATS headers
-=item C<:max-messages> — maximum responses to collect (default: 1)
-=item C<:timeout> — seconds to wait before auto-unsubscribing if no response arrives
+On the other side, a message that expects an answer has C<.reply>, C<.reply-json> and C<.reply-error>.
 
-=head2 unsubscribe
+=head1 SUBSCRIPTIONS
 
-=begin code :lang<raku>
-$nats.unsubscribe: $sub;
-$nats.unsubscribe: $sid, :max-messages(5);
-=end code
-
-Unsubscribes a subscription by object or SID.
-
-=head2 stream
+C<Nats::Subscriptions> exports C<subscriptions>, where the signature of each block says the
+subject. The types are checked and the message is in C<message>.
 
 =begin code :lang<raku>
-my $stream = $nats.stream: 'mystream', :subjects['foo.>'];
-=end code
-
-Creates a C<Nats::Stream> object for JetStream operations.
-
-=head1 JetStream
-
-See C<Nats::JetStream> for stream and consumer management.
-
-=begin code :lang<raku>
-use Nats::JetStream;
-
-my $stream = $nats.stream: 'mystream', :subjects['foo.>'];
-await $stream.create;
-my $consumer = $stream.consumer: 'myconsumer';
-await $consumer.create-named;
-
-react whenever $consumer.msgs(:batch, :no-wait) {
-    say .payload;
-    .?ack;
+subscriptions {
+    subscribe -> "orders", Int $id, "created" { ... }  # orders.*.created
+    subscribe -> "logs", *@path               { ... }  # logs.>
+    subscribe :queue<workers>, -> "jobs", $   { ... }
 }
 =end code
+
+=head1 SERVICES
+
+A service answers requests, can be found by the other clients and has statistics.
+
+=begin code :lang<raku>
+service "calc", :version<1.0.0>, :description("Some math"), {
+    endpoint -> "sum", Int $a, Int $b { $a + $b }    # sum.*.*
+    endpoint "total", { .json.sum }                  # total
+    group "v2", {
+        endpoint -> "sum", *@numbers { @numbers.sum } # v2.sum.>
+    }
+}
+=end code
+
+What the block returns is the answer: a C<Str> or a C<Blob> as it is, and anything else as JSON. With a
+C<Promise> it answers when it's kept and with a C<Supply> it answers each value. If it dies, the
+one who asked gets a C<Nats::Error::Service>; throw one to choose the C<:code>. A wrong type is a 400.
+If the block uses C<message.reply>, what it returns is ignored.
+
+The instances of a service share the requests. C<:queue> changes the group and with C<:!queue>
+all of them answer.
+
+Without C<Nats::Subscriptions> the same is:
+
+=begin code :lang<raku>
+my $service = await $nats.service("calc", :version<1.0.0>).start;
+$service.endpoint: -> "sum", Int $a, Int $b { $a + $b };
+$service.group("v2").endpoint: "total", { .json.sum };
+
+whenever $service.endpoint: "echo" { .reply: .payload }
+
+say $service.stats;
+await $service.stop;                                 # after answering what has already arrived
+
+.say for $nats.services("calc", :verb<STATS>).list;  # or PING, INFO
+=end code
+
+=head1 JETSTREAM
+
+=begin code :lang<raku>
+react whenever $nats.start {
+    whenever $nats.stream("orders", "orders.>", :max-age(3600)).create {
+        whenever .consumer("worker").create {
+            whenever .supply {
+                say .payload;
+                .ack
+            }
+        }
+    }
+}
+=end code
+
+The attributes of C<Nats::Stream> and C<Nats::Consumer> are the options from the server, in
+kebab-case.
+
+=head2 Publishing
+
+=begin code :lang<raku>
+await $nats.publish: "orders.1", "...", :ack;        # quits if it wasn't stored
+$nats.publish: "orders.1", "...", :ack, :msg-id<1>, :10expected-last-seq, :60ttl;
+
+await $nats.transaction: {                           # everything or nothing
+    .publish: "orders.1", "...";
+    .publish: "orders.2", "...";
+}
+=end code
+
+C<transaction> needs a server 2.12 and a stream with C<:allow-atomic>. C<.publish-batch> does the same with a list.
+
+=head2 Nats::Stream
+
+=item C<.create>, C<.update>, C<.delete>, C<.info>, C<.purge: :$filter, :$seq, :$keep>
+=item C<.msg: $seq>, C<.msg: :last($subject)>, C<.msg: :next($subject)>, C<.msgs>, C<.delete-msg: $seq>
+=item C<.supply>: the messages in order and without acks. If something gets lost it starts again from there
+=item C<.stored>: only the messages that are already there
+=item C<.consumer: $name>, C<.consumers>, C<.consumer-names>. Without a name the consumer is ephemeral
+
+C<$nats.streams>, C<$nats.stream-names> and C<$nats.account-info> are about the whole account.
+
+=head2 Nats::Consumer
+
+=item C<.supply>: keeps asking for messages, or receives them if it has a C<:deliver-subject>
+=item C<.fetch: 10, :5expires>, C<.fetch: 10, :no-wait>, C<.next>: only some messages
+=item C<.create>, C<.update>, C<.delete>, C<.info>, C<.pause: $seconds>, C<.resume>, C<.reset>, C<.unpin>
+
+=head2 Acks
+
+=begin code :lang<raku>
+whenever $consumer {
+    .transaction: { save .json }
+}
+=end code
+
+C<.transaction> acks if the block ends well and naks if it dies, after C<:delay> seconds. While it
+runs, it asks for more time every C<:keep-alive> seconds. The exception goes on.
+
+By hand: C<.ack>, C<await .ack: :sync>, C<.ack-next>, C<.nak: :5delay>, C<.in-progress>, C<.term: "reason"> and C<.metadata>.
+
+=head1 KEY-VALUE
+
+=begin code :lang<raku>
+my %kv := await $nats.kv("config", :5history).create;
+
+%kv<color> = "red";
+say %kv<color>;
+%kv<color>:delete;
+.say for %kv;
+
+whenever %kv { say "{ .key } is now { .value }" }    # the current values and every change
+=end code
+
+=item C<.get: $key, :$revision> gives an entry, with C<.value>, C<.data>, C<.json>, C<.revision> and C<.created>
+=item C<.put: $key, $value> gives the revision. C<:new> only creates, C<:revision> only if nobody has changed it and C<:ttl> makes it expire
+=item C<.delete>, C<.purge>, C<.purge-deletes>, C<.keys: "a.*">, C<.entries: $key> (its history)
+=item C<.supply: "a.*", :history, :updates-only, :ignore-deletes, :meta-only>
+=item C<.create>, C<.update>, C<.destroy>, C<.info>
+
+=head1 OBJECT STORE
+
+=begin code :lang<raku>
+my %files := await $nats.object-store("files").create;
+
+%files.put: "photo.jpg".IO;
+%files.put: "notes", "some text", :description<bla>;
+say %files.slurp: "notes";
+%files.download: "photo.jpg", "/tmp/photo.jpg";
+%files.get("photo.jpg").tap: { ... };                # one chunk at a time
+=end code
+
+=item C<%files<name>> is a C<Blob> with the content
+=item C<.info: $name>, C<.list>, C<.update-info>, C<.link>, C<.delete>, C<.supply> (the changes)
+=item C<.create>, C<.update>, C<.seal>, C<.destroy>
 
 =head1 AUTHOR
 

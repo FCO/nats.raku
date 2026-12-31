@@ -1,15 +1,18 @@
 use NativeCall;
 unit module Nats::Crypto;
 
-# The little that NATS needs from OpenSSL's libcrypto: ed25519 for NKeys and SHA-256 for the
-# object store. It's only loaded when one of those is used.
+# The little that NATS needs from OpenSSL: ed25519 for NKeys, SHA-256 for the object store and
+# client certificates. It's only loaded when one of those is used.
 
-sub libcrypto {
-    state $ = (v3, v1.1, Version)
-        .map({ $*VM.platform-library-name("crypto".IO, |(:version($_) if .defined)).Str })
-        .first({ try { cglobal($_, "EVP_sha256", Pointer); True } })
-        // die "Nats: could not find OpenSSL's libcrypto"
+sub openssl(Str $name, Str $symbol) {
+    (v3, v1.1, Version)
+        .map({ $*VM.platform-library-name($name.IO, |(:version($_) if .defined)).Str })
+        .first({ try { cglobal($_, $symbol, Pointer); True } })
+        // die "Nats: could not find OpenSSL's lib$name"
 }
+
+sub libcrypto { state $ = openssl "crypto", "EVP_sha256" }
+sub libssl    { state $ = openssl "ssl", "SSL_new" }
 
 constant ED25519 = 1087;
 
@@ -24,6 +27,36 @@ sub EVP_sha256(--> Pointer)                                                     
 sub EVP_DigestInit_ex(Pointer, Pointer, Pointer --> int32)                       is native(&libcrypto) {*}
 sub EVP_DigestUpdate(Pointer, Blob, size_t --> int32)                            is native(&libcrypto) {*}
 sub EVP_DigestFinal_ex(Pointer, Buf, uint32 is rw --> int32)                     is native(&libcrypto) {*}
+sub SSL_use_certificate_chain_file(Pointer, Str --> int32)                       is native(&libssl) {*}
+sub SSL_use_PrivateKey_file(Pointer, Str, int32 --> int32)                       is native(&libssl) {*}
+
+sub TLS_client_method(--> Pointer)                                               is native(&libssl) {*}
+sub SSL_CTX_new(Pointer --> Pointer)                                             is native(&libssl) {*}
+sub SSL_CTX_free(Pointer)                                                        is native(&libssl) {*}
+sub SSL_CTX_use_certificate_chain_file(Pointer, Str --> int32)                   is native(&libssl) {*}
+sub SSL_CTX_use_PrivateKey_file(Pointer, Str, int32 --> int32)                   is native(&libssl) {*}
+
+constant PEM = 1;
+
+# IO::Socket::Async::SSL only accepts certificates for servers. With this one it's added
+# to the connection before the server has the opportunity to ask for it
+role ClientCertificate[Str $certificate, Str $key] {
+    submethod TWEAK(:$ssl) {
+        given nativecast Pointer, $ssl {
+            SSL_use_certificate_chain_file $_, $certificate;
+            SSL_use_PrivateKey_file $_, $key, PEM;
+        }
+    }
+}
+
+# They are tested before because dying while the connection is being created isn't safe
+sub with-certificate(Mu:U $class, Str() $certificate, Str() $key) is export {
+    my $ctx = SSL_CTX_new TLS_client_method;
+    LEAVE SSL_CTX_free $ctx;
+    die "Invalid client certificate: $certificate" unless SSL_CTX_use_certificate_chain_file($ctx, $certificate) == 1;
+    die "Invalid private key: $key"                unless SSL_CTX_use_PrivateKey_file($ctx, $key, PEM) == 1;
+    $class but ClientCertificate[$certificate, $key]
+}
 
 class SHA256 {
     has $!ctx = EVP_MD_CTX_new;
