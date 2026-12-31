@@ -1,0 +1,90 @@
+use Test;
+use lib 'lib', 't/lib';
+use Nats;
+use NatsServer;
+
+plan :skip-all("needs a nats-server") unless NatsServer.available;
+
+my $server = NatsServer.new(:jetstream).start;
+END .clean with $server;
+my $nats = $server.client;
+
+my $stream   = await $nats.stream("TX", "tx.>", :storage<memory>, :allow-atomic).create;
+my $consumer = await $stream.consumer("worker", :1ack-wait).create;
+
+sub publish($payload) { await $nats.publish: "tx.a", $payload, :ack }
+sub next-msg          { await $consumer.next: :2expires }
+sub pending           { await $nats.flush; (await $consumer.info).json<num_ack_pending> }
+
+subtest "ack" => {
+    publish "one";
+    is next-msg.transaction({ .payload.uc }), "ONE", "returns what the block returns";
+    is pending, 0, "acked";
+
+    publish "two";
+    is next-msg.transaction(-> $msg { start { $msg.payload } }), "two", "waits for a promise";
+    is pending, 0, "acked";
+
+    publish "three";
+    next-msg.transaction: :sync, { ; };
+    is pending, 0, "acked with :sync";
+}
+
+subtest "nak" => {
+    publish "four";
+    throws-like { next-msg.transaction: { die "ops" } }, X::AdHoc, "the exception goes on", :message<ops>;
+    given next-msg() {
+        is .metadata<delivered>, 2, "redelivered";
+        throws-like { .transaction: { start { die "ops" } } }, Exception, "broken promise";
+    }
+    given next-msg() {
+        is .metadata<delivered>, 3, "redelivered after the broken promise";
+        try .transaction: :1delay, { die "ops" }
+    }
+    my $start = now;
+    given next-msg() {
+        is .metadata<delivered>, 4, "redelivered with :delay";
+        ok now - $start > .8, "after the delay";
+        .ack
+    }
+}
+
+subtest "low level inside of the block" => {
+    publish "five";
+    next-msg.transaction: { .term };
+    is pending, 0, "term isn't followed by an ack";
+    publish "six";
+    try next-msg.transaction: { .ack; die "ops" }
+    nok (await $consumer.next: :1expires), "ack isn't followed by a nak";
+}
+
+subtest "slow block" => {
+    publish "seven";
+    next-msg.transaction: :keep-alive(.3), { sleep 2 }
+    nok (await $consumer.next: :1expires), "not redelivered while it was running";
+    is pending, 0, "acked";
+}
+
+subtest "publishing" => {
+    my &count = { (await $stream.info).json<state><messages> }
+    my $before = count;
+    my $ack = await $nats.transaction: {
+        .publish: "tx.b", "1";
+        .publish: "tx.b", "2", :headers{ :A<b> };
+    }
+    is $ack.json<count>, 2, "ack of the batch";
+    is count, $before + 2, "everything stored";
+
+    throws-like { $nats.transaction: { .publish: "tx.b", "3"; die "ops" } }, X::AdHoc, "the block dies";
+    throws-like {
+        await $nats.transaction: {
+            .publish: "tx.b", "3";
+            .publish: "tx.b", "4", :999expected-last-subject-seq;
+        }
+    }, Nats::Error::API, "refused by the server";
+    is count, $before + 2, "nothing stored";
+    lives-ok { await $nats.transaction: { ; } }, "nothing to publish";
+}
+
+$nats.stop;
+done-testing;

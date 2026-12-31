@@ -5,17 +5,13 @@ use lib "lib";
 use Nats;
 
 given Nats.new {
-        react {
-            whenever .start {
-                given .stream: "test", |<bla.ble.* bli.blo.*> {
-                    await .create;
-                    whenever .consumer("test") {
-                        await .create;
-                        whenever .next {
-                            .say
-                        }
-                    }
+    react whenever .start {
+        whenever .stream("test", |<bla.ble.* bli.blo.*>).create {
+            whenever .consumer("test").create {
+                whenever .supply {
+                    .transaction: { say "{ .subject }: { .payload }" }
                 }
             }
         }
+    }
 }

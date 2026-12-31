@@ -573,6 +573,20 @@ method publish-batch(*@messages, Real :$timeout = 5) {
     }
 }
 
+my class Transaction {
+    has @.messages;
+    method publish(|c) { @!messages.push: c }
+}
+
+# Everything the block publishes in what it receives is stored, or nothing is. If the
+# block dies nothing is sent. The stream must have :allow-atomic
+method transaction(&block, |c --> Supply) {
+    given Transaction.new {
+        block $_;
+        .messages ?? self.publish-batch: |.messages, |c !! Supply.from-list
+    }
+}
+
 # About the JetStream of this account
 method account-info { self.request: '$JS.API.INFO', :5timeout }
 
