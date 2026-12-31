@@ -262,7 +262,7 @@ method !close-socket {
     my $socket = $!socket;
     $!socket = $!pinger = $!tap = Nil;
     # A TLS socket waits for the other side to close
-    start { try .close } with $socket;
+    start { try $socket.close } if $socket;
     for @!pongs.splice { try .break: Nats::Error::Closed.new: :message("Connection lost") }
 }
 
@@ -409,9 +409,9 @@ method !receive(Nats::Message $msg) {
     %!stats<in-msgs>++;
     %!stats<in-bytes> += $msg.data.bytes;
     $!supplier.emit: $msg;
-    with %!subs{$msg.sid} -> $sub {
+    with $!lock.protect({ %!subs{$msg.sid} }) -> $sub {
         self!event: (:slow-consumer($sub)) unless $sub.deliver: $msg;
-        %!subs{$msg.sid}:delete if $sub.finished;
+        $!lock.protect: { %!subs{$msg.sid}:delete } if $sub.finished;
     }
 }
 

@@ -1,0 +1,73 @@
+use Test;
+use lib 'lib', 't/lib';
+use Nats;
+use Nats::Client;
+use Nats::Subscriptions;
+use NatsServer;
+
+plan :skip-all("needs a nats-server") unless NatsServer.available;
+
+my $server = NatsServer.new(:jetstream).start;
+END .clean with $server;
+my $nats = $server.client;
+
+my $stream = await $nats.stream("orders", "orders.>", "other.>", :storage<memory>).create;
+await $nats.publish: "orders.1", "before", :ack;
+
+my Channel $got .= new;
+sub got { await Promise.anyof: my $next = start { $got.receive }, Promise.in: 5; $next ?? $next.result !! Nil }
+sub pending(Str $consumer) { (await $stream.consumer($consumer).info).json<num_ack_pending> }
+sub eventually(&check, Str $name) {
+    for ^50 { last if check; sleep .1 }
+    ok check(), $name
+}
+
+my $client = Nats::Client.new: :servers[$server.url], subscriptions => subscriptions {
+    subscribe :stream<orders>, :durable<manual>, -> "orders", Int $id {
+        $got.send: "manual $id { message.payload }";
+        message.ack
+    }
+    my $tries = 0;
+    subscribe :stream<orders>, :durable<auto>, :transaction{ :delay(.2) }, -> "other", $name {
+        die "ops" if $name eq "fails" && ++$tries < 3;
+        $got.send: "auto $name { message.metadata<delivered> }";
+    }
+    subscribe :stream<orders>, :deliver-policy<new>, :ack-policy<none>, -> "other", "ephemeral" {
+        $got.send: "ephemeral"
+    }
+}
+$client.start;
+
+is got, "manual 1 before", "what was already on the stream";
+eventually { pending("manual") == 0 }, "acked by hand";
+
+await $nats.publish: "orders.bla", "", :ack;
+await $nats.publish: "orders.2", "after", :ack;
+is got, "manual 2 after", "what doesn't match the signature is skipped";
+eventually { pending("manual") == 0 }, "and isn't redelivered";
+
+await $nats.publish: "other.works", "", :ack;
+is got, "auto works 1", ":transaction";
+await $nats.publish: "other.fails", "", :ack;
+is got, "auto fails 3", "redelivered until it works";
+eventually { pending("auto") == 0 }, "acked by the transaction";
+
+await $nats.publish: "other.ephemeral", "", :ack;
+is (got, got).sort, ("auto ephemeral 1", "ephemeral"), "without :durable";
+
+throws-like {
+    subscriptions {
+        subscribe :stream<orders>, :durable<same>, -> "a" {}
+        subscribe :stream<orders>, :durable<same>, -> "b" {}
+    }
+}, Nats::Error, "repeated :durable", :message(/same/);
+
+throws-like {
+    Nats::Client.new(:$nats, subscriptions => subscriptions {
+        subscribe :stream<nope>, -> "a" {}
+    }).start
+}, Nats::Error::API, "start fails if there is no stream";
+
+$client.stop;
+$nats.stop;
+done-testing;

@@ -239,7 +239,7 @@ class Nats::Stream {
                         .emit
                     } else { restart }
                 }
-                start { try await .delete } with $old;
+                start { try await $old.delete } if $old;
                 whenever $new.create { }
             }
 
@@ -247,7 +247,7 @@ class Nats::Stream {
             whenever Supply.interval: $idle-heartbeat, $idle-heartbeat {
                 restart if now - $last-seen > $idle-heartbeat * 2
             }
-            CLOSE { start { try await .delete } with $consumer }
+            CLOSE { start { try await $consumer.delete } if $consumer }
         }
     }
 

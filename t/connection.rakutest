@@ -96,6 +96,21 @@ subtest "unsubscribe" => {
     $nats.stop;
 }
 
+subtest "stop closes the connection" => {
+    my $watcher = $server.client;
+    for ^5 {
+        my $nats = $server.client;
+        $nats.subscribe: "leak";
+        await $nats.flush;
+        $_ %% 2 ?? $nats.stop !! await $nats.drain
+    }
+    eventually {
+        try await $watcher.request: "leak", :1timeout;
+        $! ~~ Nats::Error::NoResponders
+    }, "nobody is subscribed anymore";
+    $watcher.stop;
+}
+
 subtest "request" => {
     my $nats = $server.client;
     $nats.subscribe("echo").supply.tap: { .reply: "echo: { .payload }", :headers{ :X<1> } }
