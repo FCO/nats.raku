@@ -53,9 +53,9 @@ my $r2 = subscriptions -> {
     subscribe -> $, $, $                        { pass "*.*.*"       }
     subscribe -> "bla", $, "bli"                { pass "bla.*.bli"   }
     subscribe -> $, "ble", $                    { pass "*.ble.*"     }
-    subscribe -> "bla", :$queue                 { pass "bla"         }
-    subscribe -> "bla", :$max-messages          { pass "bla"         }
-    subscribe -> "bla", :$queue, :$max-messages { pass "bla"         }
+    subscribe :$queue,                 -> "bla" { pass "bla"         }
+    subscribe :$max-messages,          -> "bla" { pass "bla"         }
+    subscribe :$queue, :$max-messages, -> "bla" { pass "bla"         }
 }
 is $r2.subscriptions.elems, 11, 'subscriptions block has created 11 subscriptions';
 
@@ -89,5 +89,44 @@ $supplier.emit: my $message = mocked Nats::Message, computing => {
 is @returns.elems, 0, 'supplier has emitted all messages';
 
 check-mock $message, *.called("subject", :11times);
+
+subtest "typed routes" => {
+    my Supplier $supplier .= new;
+    my @subjects;
+    my $nats = mocked Nats, overriding => {
+        subscribe => -> $subject, |c {
+            @subjects.push: $subject;
+            mocked Nats::Subscription, returning => { supply => $supplier.Supply }
+        }
+    }
+
+    my @got;
+    my $routes = subscriptions {
+        subscribe -> "user", Int $id          { @got.push: "int $id"            }
+        subscribe -> "name", Str $name        { @got.push: "str $name"          }
+        subscribe -> "test", 1                { @got.push: "literal"            }
+        subscribe -> "log", *@path            { @got.push: "log @path.join("/")" }
+        subscribe -> "even", Int $ where * %% 2 { @got.push: "even"             }
+        subscribe -> "any", $, :$ignored       { @got.push: "any"                }
+    }
+    .($nats) for $routes.subscriptions;
+    is-deeply @subjects, ["user.*", "name.*", "test.1", "log.>", "even.*", "any.*"], "subjects";
+
+    for (
+        "user.42"  => ["int 42"],
+        "user.bob" => [],
+        "name.42"  => ["str 42"],
+        "test.1"   => ["literal"],
+        "test.2"   => [],
+        "log.a.b"  => ["log a/b"],
+        "even.2"   => ["even"],
+        "even.3"   => [],
+        "any.x"    => ["any"],
+    ) -> (:key($subject), :value(@expected)) {
+        @got = ();
+        lives-ok { $supplier.emit: Nats::Message.new: :$subject, :payload("") }, "$subject lives";
+        is-deeply @got, @expected, "$subject calls { @expected || "no route" }";
+    }
+}
 
 done-testing;
