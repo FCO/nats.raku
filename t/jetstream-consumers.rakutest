@@ -44,10 +44,14 @@ subtest "consumer management" => {
     await $consumer.delete;
     throws-like { await $consumer.info }, Nats::Error::API, "delete", :code(404);
 
-    my $reset = await $stream.consumer("reset", :ack-policy<none>).create;
-    is $reset.fetch(10, :no-wait).list.elems, 5, "all of them";
-    await $reset.reset: 3;
-    is $reset.fetch(10, :no-wait).list.elems, 3, "again, from the third one";
+    if Version.new($nats.info<version>) before v2.14 {
+        skip "this server can't reset a consumer"
+    } else {
+        my $reset = await $stream.consumer("reset", :ack-policy<none>).create;
+        is $reset.fetch(10, :no-wait).list.elems, 5, "all of them";
+        await $reset.reset: 3;
+        is $reset.fetch(10, :no-wait).list.elems, 3, "again, from the third one";
+    }
 }
 
 subtest "fetch" => {

@@ -153,10 +153,26 @@ method !before-timeout(Promise $promise) {
 
 method !websocket { (require Nats::WebSocket) }
 
+# IO::Socket::Async::SSL only decrypts when something arrives. If the INFO came together
+# with the end of the handshake, it would wait forever
+my role Nudgeable {
+    has Supplier $!nudges .= new;
+    method nudge { $!nudges.emit: Blob.new }
+    method Supply(|c) {
+        my $data = callsame;
+        supply {
+            whenever $data           { .emit; LAST done }
+            whenever $!nudges.Supply { .emit }
+        }
+    }
+}
+
 method !upgrade(Str $host) {
     my \SSL = try (require IO::Socket::Async::SSL);
     die Nats::Error.new: :message("Install IO::Socket::Async::SSL to use TLS") if SSL =:= Nil;
-    $!socket = await SSL.upgrade-client: $!socket, :$host, |%!tls-options;
+    my $plain = $!socket but Nudgeable;
+    $!socket = await SSL.upgrade-client: $plain, :$host, |%!tls-options;
+    $plain.nudge;
     $!secure = True;
 }
 
@@ -466,7 +482,7 @@ method request(
     supply {
         my $received = 0;
         whenever $responses {
-            if .status || $jetstream { .throw with .error }
+            if .status || $jetstream || .header: "Nats-Service-Error-Code" { .throw with .error }
             .emit;
             done if ++$received == $max-messages;
             LAST done;
@@ -608,6 +624,11 @@ method kv(Str $bucket, |c) { Nats::KV.new: :nats(self), :$bucket, |c }
 method object-store(Str $bucket, |c) { Nats::ObjectStore.new: :nats(self), :$bucket, |c }
 
 method service(Str $name, |c) { Nats::Service.new: :nats(self), :$name, |c }
+
+# The running services that answered before the timeout. The verb can be PING, INFO or STATS
+method services(Str $name?, Str $id?, Str :$verb = "PING", Real :$timeout = 1 --> Supply) {
+    self.request(join(".", '$SRV', $verb, |($name with $name), |($id with $id)), :$timeout, :0max-messages).map: *.json
+}
 
 method !validate(Str $subject) {
     die Nats::Error.new: :message("Invalid subject: '$subject'")

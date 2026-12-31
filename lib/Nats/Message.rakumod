@@ -52,6 +52,8 @@ method json() { from-json $.payload }
 method error {
     return Nats::Error::NoResponders.new: :message("There is nobody to answer") if $!status && $!status == 503;
     return Nats::Error::API.new: :code($!status), :message($!description)       if $!status && $!status >= 400;
+    return Nats::Error::Service.new: :code($_), :message($.header("Nats-Service-Error") // "")
+        with $.header: "Nats-Service-Error-Code";
     return unless $.payload.contains: '"error"';
     with (try $.json) {
         when Associative {

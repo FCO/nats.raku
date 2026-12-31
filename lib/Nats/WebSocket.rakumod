@@ -5,7 +5,8 @@ unit class Nats::WebSocket;
 # with the same interface as the socket that it wraps.
 
 has          $!socket is built is required;
-has Supplier $!in     .= new;
+# Keeps what arrives before someone taps the supply
+has Supplier::Preserving $!in .= new;
 has Buf      $!buffer .= new;
 has Promise  $!ready  .= new;
 
@@ -39,8 +40,8 @@ method !read-response {
     my $status = $!buffer.subbuf(0, $end).decode("latin-1").lines.head;
     $!buffer .= subbuf: $end + 4;
     return $!ready.break: "WebSocket refused: $status" unless $status.contains: " 101 ";
-    # What has already arrived is delivered as soon as someone taps the supply
     $!ready.keep: self;
+    self!read-frames
 }
 
 method !read-frames {
@@ -75,12 +76,7 @@ method !send(Opcode $opcode, Blob $data) {
     $!socket.write: $frame ~ $mask ~ ($data ~^ blob8.new: |$mask xx $data.bytes div 4 + 1).subbuf: 0, $data.bytes
 }
 
-method Supply(:$bin) {
-    supply {
-        whenever $!in.Supply { .emit }
-        self!read-frames;
-    }
-}
+method Supply(:$bin) { $!in.Supply }
 
 method write(Blob $data)  { self!send: Binary, $data }
 method print(Str() $data) { self.write: $data.encode }

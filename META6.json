@@ -29,6 +29,7 @@
     "Nats::Message": "lib/Nats/Message.rakumod",
     "Nats::ObjectStore": "lib/Nats/ObjectStore.rakumod",
     "Nats::Replyable": "lib/Nats/Replyable.rakumod",
+    "Nats::Route": "lib/Nats/Route.rakumod",
     "Nats::Service": "lib/Nats/Service.rakumod",
     "Nats::Subscription": "lib/Nats/Subscription.rakumod",
     "Nats::Subscriptions": "lib/Nats/Subscriptions.rakumod",

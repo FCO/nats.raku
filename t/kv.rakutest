@@ -80,6 +80,26 @@ subtest "history" => {
     throws-like { $nats.kv: "x", :65history }, Nats::Error, "history has a limit";
 }
 
+subtest "as a hash" => {
+    my %kv := await $nats.kv("as-hash").create;
+    isa-ok %kv, Nats::KV, "create gives the bucket";
+    is-deeply %kv.pairs.List, (), "empty";
+    %kv<a b> = 1, 2;
+    %kv<c>   = 3;
+    %kv<c>:delete;
+    is-deeply %kv.pairs.sort.List,  (:a("1"), :b("2")),   "pairs";
+    is-deeply %kv.kv.List,          <a 1 b 2>».Str,   "kv";
+    is-deeply %kv.values.sort.List, <1 2>».Str,       "values";
+    is-deeply %kv.elems,            2,                "elems";
+    is-deeply %(%kv),               { :a("1"), :b("2") }, "Hash";
+    my @seen;
+    @seen.push: "{ .key }={ .value }" for %kv;
+    is-deeply @seen.sort.List, <a=1 b=2>, "for";
+    my @changes;
+    react whenever %kv { @changes.push: .key; done if @changes == 3 }
+    is-deeply @changes.sort.List, <a b c>, "whenever still gives the changes";
+}
+
 subtest "keys" => {
     my $kv = await $nats.kv("keys").create;
     is $kv.keys.elems, 0, "empty";

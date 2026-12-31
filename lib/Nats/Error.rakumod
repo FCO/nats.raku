@@ -12,3 +12,8 @@ class Nats::Error::API is Nats::Error {
     has $.code;
     has $.err-code;
 }
+
+# What a service answers when it couldn't handle the request
+class Nats::Error::Service is Nats::Error {
+    has UInt() $.code = 500;
+}

@@ -2,7 +2,7 @@ use JSON::Fast;
 use Nats::Error;
 use Nats::Crypto;
 use Nats::JetStream;
-unit class Nats::ObjectStore does Associative;
+unit class Nats::ObjectStore does Associative does Iterable;
 
 class Info {
     has Str  $.name is required;
@@ -202,6 +202,13 @@ method list(Bool :$show-deleted = False) {
 }
 
 method keys { self.list.map: *.name }
+
+# The objects are only downloaded when they are used
+method pairs    { $.keys.map: { $_ => self{$_} } }
+method kv       { $.pairs.map: { |.kv } }
+method values   { $.pairs.map: *.value }
+method iterator { $.pairs.iterator }
+method elems    { $.keys.elems }
 
 # The information of all the objects, and each one of its changes from now on
 method supply(Bool :$updates-only = False --> Supply) {

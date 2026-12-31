@@ -1,7 +1,7 @@
 use JSON::Fast;
 use Nats::Error;
 use Nats::JetStream;
-unit class Nats::KV does Associative;
+unit class Nats::KV does Associative does Iterable;
 
 # A value of a key in a moment
 class Entry {
@@ -156,7 +156,17 @@ method purge-deletes(Real :$keep = 30 * 60) {
     }
 }
 
-# $kv<key>
+# my %kv := await $nats.kv("bucket").create
+method pairs {
+    self!stored([], :deliver-policy<last_per_subject>).grep(!*.deleted).map: { .key => .value }
+}
+
+method kv       { $.pairs.map: { |.kv } }
+method values   { $.pairs.map: *.value }
+method iterator { $.pairs.iterator }
+method list     { $.pairs.List }
+method elems    { $.keys.elems }
+
 method AT-KEY($key)             { .value with self.get: ~$key }
 method EXISTS-KEY($key)         { self.get(~$key).defined }
 method ASSIGN-KEY($key, $value) { self.put: ~$key, $value; $value }

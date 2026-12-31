@@ -88,11 +88,9 @@ subtest "JWT" => {
     fails $server, "without a JWT", :$nkey;
 }
 
-subtest "TLS" => {
-    unless (try require IO::Socket::Async::SSL) !=== Nil && run(<openssl version>, :out, :err).so {
-        skip "needs IO::Socket::Async::SSL and openssl";
-        return
-    }
+if (try require IO::Socket::Async::SSL) === Nil || !run(<openssl version>, :out, :err) {
+    skip "TLS needs IO::Socket::Async::SSL and openssl"
+} else { subtest "TLS" => {
     my $dir = $*TMPDIR.add("nats-raku-tls-$*PID");
     $dir.mkdir;
     LEAVE run "rm", "-rf", $dir;
@@ -125,7 +123,7 @@ subtest "TLS" => {
     my $plain = NatsServer.new.start;
     throws-like { await Nats.new(:servers[$plain.url], :tls).start }, Nats::Error, "the server doesn't have it";
     $plain.clean;
-}
+} }
 
 subtest "WebSocket" => {
     my $port   = NatsServer.new.port;
