@@ -9,21 +9,21 @@ use Nats::Subscriptions;
 my $nats = Nats.new;
 
 my $subscriptions = subscriptions {
-    my Int %couter;
+    my Int %counter;
     subscribe -> "counter", Str $name, "increment" {
-        say "$name: ", %couter{$name}++
+        say "$name: ", %counter{$name}++
     }
     subscribe -> "counter", Str $name, "sub" {
-        say "$name: ", %couter{$name} -= message.payload.Int
+        say "$name: ", %counter{$name} -= message.payload.Int
     }
     subscribe -> "counter", Str $name, "add" {
-        say "$name: ", %couter{$name} += message.payload.Int
+        say "$name: ", %counter{$name} += message.payload.Int
     }
     subscribe -> "counter", Str $name {
-        message.reply: %couter{$name}
+        message.reply: %counter{$name}
     }
     subscribe -> "counter" {
-        message.reply-json: %couter
+        message.reply-json: %counter
     }
 }
 
@@ -31,13 +31,10 @@ my $client = Nats::Client.new: :$nats, :$subscriptions;
 
 $client.start;
 
-for 1 .. Inf -> UInt $count {
-    sleep 1;
-    react {
-        whenever signal(SIGINT) { $client.stop; exit }
-        whenever Promise.in: 1 {done}
-        whenever $nats.request: "bla.ble{ $count }.bli", "testing... { $count }" {
-            LAST done;
+react {
+    whenever signal(SIGINT) { $client.stop; exit }
+    whenever Supply.interval: 1 -> $count {
+        whenever $nats.request: "bla.ble{ $count }.bli", "testing... { $count }", :1timeout {
             say "response: { .payload.subst: /\n+/, ' ' }";
             $nats.publish: "counter.my_request.increment"
         }

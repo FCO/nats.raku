@@ -4,15 +4,12 @@ unit class Nats::Subscriptions;
 has @.subscriptions;
 
 sub subscribe(&block, Str :$queue, UInt :$max-messages) is export {
-    my $sig    = &block.signature;
-    my @params = $sig.params;
-
     my @subjects = (
-        [X] &block.signature.params.map({
+        [X] &block.signature.params.grep(!*.named).map: {
             .slurpy
             ?? (">",)
-            !! .constraint_list || ("*",)
-        })
+            !! .constraint_list.grep(* !~~ Code) || ("*",)
+        }
     ).map: *.join: ".";
 
     @*SUBSCRIPTIONS.append: do for @subjects -> $subject {
@@ -23,7 +20,9 @@ sub subscribe(&block, Str :$queue, UInt :$max-messages) is export {
                       |(:$max-messages with $max-messages),
             ;
             $sub.supply.tap: -> $*MESSAGE {
-                block |$*MESSAGE.subject.split(".")
+                given \(|$*MESSAGE.subject.split(".").map: &val) {
+                    block |$_ when &block.signature
+                }
             }
         }
     }

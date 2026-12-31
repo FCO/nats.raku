@@ -9,13 +9,12 @@ Project Overview
 - Library modules live under `lib/` (e.g., `lib/Nats.rakumod`, `lib/Nats/Message.rakumod`).
 - Tests live in `t/*.rakutest` and use `Test` and `Test::Mock`.
 - Examples live in `examples/`.
-- Integration tests live in `integration-tests/1/` using Docker Compose.
+- Integration tests live in `t/integration*.rakutest` and need a NATS server.
 - CI: `.github/workflows/test.yml` runs `zef test .` against a real `nats-server` with JetStream.
 
 Environment Variables
 - `NATS_URL`: default server URL used by `Nats.default-url` if set; otherwise `nats://127.0.0.1:4222`.
 - `NATS_DEBUG`: when truthy, enables debug logging via `note` in `Nats!debug`.
-- `NATS_SERVERS`: comma-separated list of URLs for integration tests.
 
 Build, Install, Lint, Test
 - Dependencies
@@ -34,12 +33,9 @@ Build, Install, Lint, Test
 - Run a Single Test File
   - With prove6: `prove6 -Ilib -v t/message.rakutest`
   - Directly with raku: `raku -Ilib t/message.rakutest`
-- NATS server for `t/integration.rakutest` (skipped unless `NATS_URL` is set)
+- NATS server for `t/integration*.rakutest` (skipped unless `NATS_URL` is set)
   - Same as CI: `docker run -d --network host nats:2.15 -js`
   - `NATS_URL=nats://localhost:4222 raku -Ilib t/integration.rakutest`
-- Integration Tests
-  - From `integration-tests/1/`: `docker compose up --build`
-  - Container `test` uses `ENTRYPOINT ["raku", "/test.raku"]` and requires `nats` service reachable with `NATS_SERVERS`.
 
 Runtime and Concurrency Notes
 - Starts use asynchronous sockets (`IO::Socket::Async`) and event supplies (`Supply`, `Supplier`).
@@ -154,10 +150,6 @@ prove6 -Ilib -v t/message.rakutest
 raku -Ilib t/message.rakutest
 
 # Run an example (requires NATS server)
-
-# Integration test (docker compose)
-cd integration-tests/1
-docker compose up --build
 ```
 
 When In Doubt
