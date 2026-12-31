@@ -862,10 +862,11 @@ If the block uses C<message.reply>, what it returns is ignored.
 The instances of a service share the requests. C<:queue> changes the group and with C<:!queue>
 all of them answer.
 
-Without C<Nats::Subscriptions> the same is:
+Without C<Nats::Subscriptions> the same is as follows. The service is already started, with C<:!start> it waits
+for a C<.start>:
 
 =begin code :lang<raku>
-my $service = await $nats.service("calc", :version<1.0.0>).start;
+my $service = $nats.service: "calc", :version<1.0.0>;
 $service.endpoint: -> "sum", Int $a, Int $b { $a + $b };
 $service.group("v2").endpoint: "total", { .json.sum };
 

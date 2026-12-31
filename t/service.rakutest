@@ -16,7 +16,7 @@ my $nats = $server.client;
 sub ask($subject, $payload = "", |c) { (await $nats.request: $subject, $payload, :2timeout, |c).payload }
 
 subtest "answers" => {
-    my $service = await $nats.service("answers", :version<1.0.0>).start;
+    my $service = $nats.service: "answers", :version<1.0.0>;
     $service.endpoint: "str",     { .payload.uc };
     $service.endpoint: "blob",    { Blob.new: 1, 2 };
     $service.endpoint: "json",    { %( :sum(.json.sum) ) };
@@ -37,12 +37,22 @@ subtest "answers" => {
     throws-like { ask "str" }, Nats::Error::NoResponders, "stopped";
 }
 
+subtest "start" => {
+    my $service = $nats.service: "starting", :!start;
+    $service.endpoint: "start", { "ok" };
+    throws-like { ask "start" }, Nats::Error::NoResponders, ":!start";
+    is await($service.start), $service, "start gives the service";
+    is ask("start"), "ok", "started";
+    await $service.start;
+    is $nats.services("starting", :timeout(.3)).list.elems, 1, "starting again does nothing";
+    await $service.stop;
+}
+
 subtest "routes" => {
     my $service = $nats.service: "calc", :version<1.0.0>;
     $service.endpoint: -> "sum", Int $a, Int $b { $a + $b };
     $service.endpoint: -> "inc", Int $a  { $a + 1 };
     $service.group("v2").group("math").endpoint: -> "sum", *@numbers { @numbers.sum }, :name<sum-all>;
-    await $service.start;
     is ask("sum.2.3"),            5, "typed arguments";
     is ask("inc.2"),              3, "another endpoint";
     is ask("v2.math.sum.1.2.3"),  6, "groups";
@@ -53,7 +63,7 @@ subtest "routes" => {
 }
 
 subtest "errors" => {
-    my $service = await $nats.service("errors", :version<1.0.0>).start;
+    my $service = $nats.service: "errors", :version<1.0.0>;
     $service.endpoint: "die",    { die "oh\nno" };
     $service.endpoint: "code",   { die Nats::Error::Service.new: :404code, :message("not here") };
     $service.endpoint: "fail",   { sub { fail "failed" }() };
@@ -77,7 +87,7 @@ subtest "monitoring" => {
     my @services = (^3).map: {
         my $service = $nats.service: "monitored", :version<1.2.3>, :description<bla>, :metadata{ :a<b> };
         $service.endpoint: "slow", { sleep .05; "ok" }, :metadata{ :c<d> };
-        await $service.start
+        $service
     }
     ask "slow" for ^6;
 
@@ -115,7 +125,7 @@ subtest "queues" => {
         my @services = (^2).map: {
             my $service = $nats.service: "queues", |c;
             $service.endpoint: "q", { "ok" };
-            await $service.start
+            $service
         }
         LEAVE await @services>>.stop;
         $nats.request("q", :timeout(.3), :0max-messages).list.elems
@@ -135,7 +145,7 @@ subtest "queues" => {
 }
 
 subtest "react" => {
-    my $service = await $nats.service("reactive").start;
+    my $service = $nats.service: "reactive";
     react {
         whenever $service.endpoint: "echo" { .reply: .payload.flip }
         whenever $nats.request: "echo", "hi", :2timeout { is .payload, "ih", "answered by a whenever"; done }
@@ -145,7 +155,7 @@ subtest "react" => {
 }
 
 subtest "stop waits for what is running" => {
-    my $service = await $nats.service("stopping").start;
+    my $service = $nats.service: "stopping";
     $service.endpoint: "slow", { sleep .3; "done" };
     my $answer = start { ask "slow" }
     sleep .1;

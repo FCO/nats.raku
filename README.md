@@ -154,10 +154,10 @@ What the block returns is the answer: a `Str` or a `Blob` as it is, and anything
 
 The instances of a service share the requests. `:queue` changes the group and with `:!queue` all of them answer.
 
-Without `Nats::Subscriptions` the same is:
+Without `Nats::Subscriptions` the same is as follows. The service is already started, with `:!start` it waits for a `.start`:
 
 ```raku
-my $service = await $nats.service("calc", :version<1.0.0>).start;
+my $service = $nats.service: "calc", :version<1.0.0>;
 $service.endpoint: -> "sum", Int $a, Int $b { $a + $b };
 $service.group("v2").endpoint: "total", { .json.sum };
 

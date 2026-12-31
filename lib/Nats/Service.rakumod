@@ -126,8 +126,9 @@ has DateTime $.started;
 has Endpoint @.endpoints;
 has          @!monitoring;
 
-submethod TWEAK {
+submethod TWEAK(Bool :$start = True) {
     die Nats::Error.new: :message("Invalid version: '$!version'") unless $!version ~~ &version;
+    self!listen if $start;
 }
 
 # $service.endpoint: "sum", { .json.sum }
@@ -171,9 +172,15 @@ multi method endpoint(&route, Str :$prefix, Str :$name, *%args) {
 
 method group(Str $prefix, :$queue = $!queue) { Group.new: :service(self), :$prefix, :$queue }
 
-# Resolves with the service when the server already knows about it
+# Resolves with the service when the server already knows about it. It's only needed with :!start
+# or to wait for that
 method start(--> Promise) {
-    $!started //= DateTime.now.utc;
+    self!listen unless $!started;
+    $!nats.flush.then: { .result; self }
+}
+
+method !listen {
+    $!started = DateTime.now.utc;
     @!endpoints>>.start;
     for :PING{ self.ping }, :INFO{ self.info }, :STATS{ self.stats } -> (:key($verb), :value(&answer)) {
         for "", ".$!name", ".$!name.$!id" -> $target {
@@ -183,7 +190,6 @@ method start(--> Promise) {
             }
         }
     }
-    $!nats.flush.then: { .result; self }
 }
 
 # What has already arrived is still answered

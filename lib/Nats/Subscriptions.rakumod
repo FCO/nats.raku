@@ -50,7 +50,7 @@ multi subscribe(&block, Str :$stream!, Str :$durable, :$transaction, UInt :$batc
 # service "calc", :version<1.0.0>, { endpoint -> "sum", Int $a, Int $b { $a + $b } }
 sub service(Str $name, &block, |c) is export {
     @*SUBSCRIPTIONS.push: -> Nats $nats {
-        my $*SERVICE = $nats.service: $name, |c;
+        my $*SERVICE = $nats.service: $name, |c, :!start;
         block;
         $*SERVICE.start
     }
