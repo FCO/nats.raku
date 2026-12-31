@@ -1,8 +1,10 @@
 use JSON::Fast;
-use Nats::Adverbs;
+use Nats::Bucket;
 use Nats::Error;
 use Nats::JetStream;
-unit class Nats::KV does Nats::Adverbs does Iterable;
+unit class Nats::KV does Nats::Bucket;
+
+method ^parameterize(Mu \type, |c) { bucket-type type, |c }
 
 # A value of a key in a moment
 class Entry {
@@ -23,8 +25,6 @@ class Entry {
     method Str     { $.payload }
 }
 
-has $.nats is required;
-has Str    $.bucket is required;
 has Str    $.description;
 has UInt   $.history     = 1;
 has Real   $.ttl;
@@ -39,13 +39,12 @@ has        %.placement;
 has        %.republish;
 has        %.mirror;
 has        @.sources;
-has        $.stream      = self!build-stream;
 has Str    $!prefix      = "\$KV.{ (%!mirror<name> // $!bucket).subst: /^ "KV_" / }.";
 
-method !build-stream {
+method build-stream {
     die Nats::Error.new: :message("Invalid bucket name: '$!bucket'") unless $!bucket ~~ /^ <[\w-]>+ $/;
     die Nats::Error.new: :message("The history of a bucket goes from 1 to 64") unless $!history ~~ 1..64;
-    $!nats.stream: "KV_$!bucket", :!creates,
+    $.nats.stream: "KV_$!bucket", :!creates,
         |(:subjects["\$KV.$!bucket.>"] unless %!mirror),
         :$!description, :$!storage, :$!max-bytes, :$!num-replicas, :%!metadata, :%!placement, :%!republish,
         :max-msgs-per-subject($!history),
@@ -68,10 +67,10 @@ method !source(%source) {
 }
 
 # Emit the bucket when it's done
-method create  { $!stream.create.map: { self } }
-method update  { $!stream.update.map: { self } }
-method destroy { $!stream.delete }
-method info    { $!stream.info   }
+method create  { $.stream.create.map: { self } }
+method update  { $.stream.update.map: { self } }
+method destroy { $.stream.delete }
+method info    { $.stream.info   }
 
 method !subject(Str $key, Bool :$wildcards) {
     die Nats::Error.new: :message("Invalid key: '$key'")
@@ -87,7 +86,7 @@ method get(Str $key, UInt :$revision) {
 
 method !get(Str $key, UInt :$revision) {
     my $subject = self!subject: $key;
-    my $msg = await $revision ?? $!stream.msg($revision) !! $!stream.msg: :last($subject);
+    my $msg = await $revision ?? $.stream.msg($revision) !! $.stream.msg: :last($subject);
     CATCH { when Nats::Error::API { return Nil if .code == 404; .rethrow } }
     return Nil unless $msg.header("Nats-Subject") eq $subject;
     Entry.new:
@@ -101,7 +100,7 @@ method !get(Str $key, UInt :$revision) {
 method put(Str $key, $value, UInt :$revision, Bool :$new = False, UInt :$ttl --> UInt) {
     my $subject = self!subject: $key;
     sub store($expected) {
-        (await $!nats.publish: $subject, $value, :ack, :$ttl, :expected-last-subject-seq($expected)).json<seq>
+        (await $.nats.publish: $subject, $value, :ack, :$ttl, :expected-last-subject-seq($expected)).json<seq>
     }
     return store $revision unless $new;
     try return store 0;
@@ -112,7 +111,7 @@ method put(Str $key, $value, UInt :$revision, Bool :$new = False, UInt :$ttl -->
 
 # The history of the key is kept, with :purge it's removed. The :ttl is for the marker left by the :purge
 method delete(Str $key, UInt :$revision, Bool :$purge = False, UInt :$ttl) {
-    await $!nats.publish: self!subject($key), :ack, :$ttl, :expected-last-subject-seq($revision),
+    await $.nats.publish: self!subject($key), :ack, :$ttl, :expected-last-subject-seq($revision),
         |(:rollup<sub> if $purge), :headers{ :KV-Operation($purge ?? "PURGE" !! "DEL") }
 }
 
@@ -122,7 +121,7 @@ method purge(Str $key, |c) { self.delete: $key, :purge, |c }
 # that already existed has no .pending. Keys can have wildcards
 method supply(*@keys, Bool :$history = False, Bool :$updates-only = False, Bool :$ignore-deletes = False,
     Bool :$meta-only = False, UInt :$from --> Supply) {
-    $!stream.supply(|self!filter(@keys),
+    $.stream.supply(|self!filter(@keys),
         :headers-only($meta-only),
         :opt-start-seq($from),
         :deliver-policy($from ?? "by_start_sequence" !! $updates-only ?? "new" !! $history ?? "all" !! "last_per_subject"),
@@ -140,7 +139,7 @@ method !entry($msg) {
 }
 
 method !stored(@keys, *%config) {
-    $!stream.stored(|self!filter(@keys), |%config).map({ self!entry: $_ }).list
+    $.stream.stored(|self!filter(@keys), |%config).map({ self!entry: $_ }).list
 }
 
 method keys(*@filters) {
@@ -153,7 +152,7 @@ method entries(Str $key) { self!stored: [$key] }
 # Removes what is left of the deleted keys. The markers newer than :keep seconds are kept
 method purge-deletes(Real :$keep = 30 * 60) {
     for self!stored([], :deliver-policy<last_per_subject>, :headers-only).grep: *.deleted {
-        await $!stream.purge: :filter($!prefix ~ .key), |(:1keep if now - .created.Instant < $keep)
+        await $.stream.purge: :filter($!prefix ~ .key), |(:1keep if now - .created.Instant < $keep)
     }
 }
 

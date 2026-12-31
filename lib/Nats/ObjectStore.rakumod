@@ -1,9 +1,11 @@
 use JSON::Fast;
-use Nats::Adverbs;
+use Nats::Bucket;
 use Nats::Error;
 use Nats::Crypto;
 use Nats::JetStream;
-unit class Nats::ObjectStore does Nats::Adverbs does Iterable;
+unit class Nats::ObjectStore does Nats::Bucket;
+
+method ^parameterize(Mu \type, |c) { bucket-type type, |c }
 
 class Info {
     has Str  $.name is required;
@@ -33,8 +35,6 @@ class Info {
     }
 }
 
-has $.nats is required;
-has Str  $.bucket is required;
 has Str  $.description;
 has Real $.ttl;
 has Int  $.max-bytes;
@@ -44,37 +44,36 @@ has Bool $.compression  = False;
 has      %.metadata;
 has      %.placement;
 has UInt $.chunk-size   = 128 * 1024;
-has      $.stream       = self!build-stream;
 
-method !build-stream(*%pars) {
+method build-stream(*%pars) {
     die Nats::Error.new: :message("Invalid bucket name: '$!bucket'") unless $!bucket ~~ /^ <[\w-]>+ $/;
-    $!nats.stream: "OBJ_$!bucket", "\$O.$!bucket.C.>", "\$O.$!bucket.M.>", :!creates,
+    $.nats.stream: "OBJ_$!bucket", "\$O.$!bucket.C.>", "\$O.$!bucket.M.>", :!creates,
         :$!description, :$!max-bytes, :$!storage, :$!num-replicas, :%!metadata, :%!placement,
         :max-age($!ttl), :discard<new>, :allow-direct, :allow-rollup-hdrs,
         |(:compression<s2> if $!compression), |%pars
 }
 
 # Emit the store when it's done
-method create  { $!stream.create.map: { self } }
-method update  { $!stream.update.map: { self } }
-method destroy { $!stream.delete }
+method create  { $.stream.create.map: { self } }
+method update  { $.stream.update.map: { self } }
+method destroy { $.stream.delete }
 
 # Nothing can be changed after it
-method seal { self!build-stream(:sealed).update.map: { self } }
+method seal { self.build-stream(:sealed).update.map: { self } }
 
 method !meta(Str $name)   { "\$O.{ $!bucket }.M.{ base64url $name.encode }" }
 method !chunks(Str $nuid) { "\$O.$!bucket.C.$nuid" }
 
 # The information about an object, or Nil if it doesn't exist
 method info(Str $name, Bool :$show-deleted = False) {
-    my $msg = await $!stream.msg: :last(self!meta: $name);
+    my $msg = await $.stream.msg: :last(self!meta: $name);
     CATCH { when Nats::Error::API { return Nil if .code == 404; .rethrow } }
     my $info = Info.new: |$msg.json, :mtime(DateTime.new: $msg.header: "Nats-Time-Stamp");
     $show-deleted || !$info.deleted ?? $info !! Nil
 }
 
 method !publish(Info $info) {
-    await $!nats.publish: self!meta($info.name), $info.to-json, :rollup<sub>, :ack;
+    await $.nats.publish: self!meta($info.name), $info.to-json, :rollup<sub>, :ack;
     $info
 }
 
@@ -84,7 +83,7 @@ multi method put(IO::Path $file, |c) { self.put: $file.basename, $file, |c }
 multi method put(Str $name, $content, UInt :$chunk-size = $!chunk-size, *%meta) {
     die Nats::Error.new: :message("An object needs a name") unless $name;
     my $old     = self.info: $name;
-    my $nuid    = $!nats.unique-id;
+    my $nuid    = $.nats.unique-id;
     my $sha     = Nats::Crypto::SHA256.new;
     my $buffer  = Buf.new;
     my ($size, $chunks) = 0, 0;
@@ -94,7 +93,7 @@ multi method put(Str $name, $content, UInt :$chunk-size = $!chunk-size, *%meta) 
         $sha.add: $chunk;
         $size += $chunk.bytes;
         $chunks++;
-        @acks.push: $!nats.publish(self!chunks($nuid), $chunk, :ack, :30timeout).Promise;
+        @acks.push: $.nats.publish(self!chunks($nuid), $chunk, :ack, :30timeout).Promise;
         # On older Rakudos an await inside of a react can wait forever
         .result for @acks >= 16 ?? @acks.splice !! ();
     }
@@ -112,11 +111,11 @@ multi method put(Str $name, $content, UInt :$chunk-size = $!chunk-size, *%meta) 
     my $info = self!publish: Info.new:
         :$name, :$!bucket, :$nuid, :$size, :$chunks, |%meta, :mtime(DateTime.now),
         :digest("SHA-256={ base64url $sha.digest }"), :options{ :max_chunk_size($chunk-size) };
-    await $!stream.purge: :filter(self!chunks: .nuid) with $old;
+    await $.stream.purge: :filter(self!chunks: .nuid) with $old;
     return $info;
 
     # Don't leave an incomplete object behind
-    CATCH { default { try { await $!stream.purge: :filter(self!chunks: $nuid) }; .rethrow } }
+    CATCH { default { try { await $.stream.purge: :filter(self!chunks: $nuid) }; .rethrow } }
 }
 
 multi blobs(Supply $_, $)            { $_ }
@@ -130,7 +129,7 @@ method get(Str $name --> Supply) {
     my $info = self.info($name) // die Nats::Error.new: :message("Object not found: '$name'");
     with $info.link {
         die Nats::Error.new: :message("'$name' is a link to a bucket") without .<name>;
-        return (.<bucket> eq $!bucket ?? self !! $!nats.object-store: .<bucket>).get: .<name>
+        return (.<bucket> eq $!bucket ?? self !! $.nats.object-store: .<bucket>).get: .<name>
     }
     supply {
         my $sha  = Nats::Crypto::SHA256.new;
@@ -140,7 +139,7 @@ method get(Str $name --> Supply) {
                 unless $size == $info.size && "SHA-256={ base64url $sha.digest }".subst("=", :g) eq $info.digest.subst: "=", :g;
         }
         if $info.size {
-            whenever $!stream.stored: :filter-subject(self!chunks: $info.nuid) {
+            whenever $.stream.stored: :filter-subject(self!chunks: $info.nuid) {
                 $sha.add: .data;
                 $size += .data.bytes;
                 .data.&emit;
@@ -166,7 +165,7 @@ method download(Str $name, IO() $file = $name.IO) {
 method delete(Str $name) {
     my $info = self.info($name) // die Nats::Error.new: :message("Object not found: '$name'");
     self!publish: Info.new: :$name, :$!bucket, :nuid($info.nuid), :deleted, :options($info.options);
-    await $!stream.purge: :filter(self!chunks: $info.nuid)
+    await $.stream.purge: :filter(self!chunks: $info.nuid)
 }
 
 # Changes the :name, :description, :headers or :metadata
@@ -176,7 +175,7 @@ method update-info(Str $name, *%changes) {
     if $new.name ne $name {
         die Nats::Error.new: :message("There is already an object called '{ $new.name }'") if self.info: $new.name;
         self!publish: $new;
-        await $!stream.purge: :filter(self!meta: $name);
+        await $.stream.purge: :filter(self!meta: $name);
         return $new
     }
     self!publish: $new
@@ -192,14 +191,14 @@ multi method link(Str $name, Nats::ObjectStore $store) { self!link: $name, { :bu
 
 method !link(Str $name, %link) {
     die Nats::Error.new: :message("There is already an object called '$name'") if .defined && !.link given self.info: $name;
-    self!publish: Info.new: :$name, :$!bucket, :nuid($!nats.unique-id), :options{ :%link }
+    self!publish: Info.new: :$name, :$!bucket, :nuid($.nats.unique-id), :options{ :%link }
 }
 
 method !info($msg) { Info.new: |$msg.json, :mtime($msg.metadata<time>) }
 
 # The information of all the objects
 method list(Bool :$show-deleted = False) {
-    $!stream.stored(:filter-subject("\$O.$!bucket.M.>"), :deliver-policy<last_per_subject>)
+    $.stream.stored(:filter-subject("\$O.$!bucket.M.>"), :deliver-policy<last_per_subject>)
         .map({ self!info: $_ }).grep({ $show-deleted || !.deleted }).list
 }
 
@@ -214,7 +213,7 @@ method elems    { $.keys.elems }
 
 # The information of all the objects, and each one of its changes from now on
 method supply(Bool :$updates-only = False --> Supply) {
-    $!stream.supply(:filter-subject("\$O.$!bucket.M.>"), :deliver-policy($updates-only ?? "new" !! "last_per_subject"))
+    $.stream.supply(:filter-subject("\$O.$!bucket.M.>"), :deliver-policy($updates-only ?? "new" !! "last_per_subject"))
         .map: { self!info: $_ }
 }
 

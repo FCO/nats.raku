@@ -953,6 +953,17 @@ say %kv<color>;
 whenever %kv { say "{ .key } is now { .value }" }    # the current values and every change
 =end code
 
+The variable can also be the bucket. The connection comes from C<$*NATS>, on the first use:
+
+=begin code :lang<raku>
+my $*NATS = $nats;
+
+my %kv is Nats::KV["config", :5history];
+await %kv.create;                                    # only if it can be missing
+
+my %other := Nats::KV[$name].new;                    # when the name is on a variable
+=end code
+
 The subscripts accept the options of C<.get>, C<.put> and C<.delete>:
 
 =begin code :lang<raku>
@@ -986,6 +997,7 @@ say %files.slurp: "notes";
 =item C<%files<name>> is a C<Blob> with the content, and C<%files<name>:!bin> a C<Str>. Assigning accepts the options of C<.put>: C<< %files<name>:description<bla> = "..." >>
 =item C<.info: $name>, C<.list>, C<.update-info>, C<.link>, C<.delete>, C<.supply> (the changes)
 =item C<.create>, C<.update>, C<.seal>, C<.destroy>
+=item C<my %files is Nats::ObjectStore["files"]> uses the store from C<$*NATS>, like C<Nats::KV>
 
 =head1 AUTHOR
 

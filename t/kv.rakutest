@@ -231,5 +231,41 @@ subtest "mirror and sources" => {
     is-deeply $all.keys.sort.List, <a b>, "with the keys in this bucket";
 }
 
+subtest "is Nats::KV[...]" => {
+    my $*NATS = $nats;
+    my %kv is Nats::KV["typed", :5history];
+    isa-ok %kv, Nats::KV, "it's a bucket";
+    throws-like { %kv<a> = "1" }, Nats::Error, "it isn't created by itself";
+    await %kv.create;
+    is (await %kv.info).json<config><max_msgs_per_subject>, 5, "with its options";
+    %kv<a> = "1";
+    is %kv<a>, "1", "value";
+    is %kv.elems, 1, "elems";
+    is-deeply %kv.pairs.List, (a => "1",), "pairs";
+    is-deeply $nats.kv("typed")<a>, "1", "the same bucket as .kv";
+    %kv<a>:delete;
+    nok %kv<a>:exists, "delete";
+
+    my $name = "typed";
+    my %other := Nats::KV[$name].new;
+    %other<b> = "2";
+    is %kv<b>, "2", "with the name on a variable";
+    is Nats::KV[$name].new(:$nats)<b>, "2", "with :nats";
+
+    sub value { my %kv is Nats::KV["typed"]; %kv<b> }
+    is value, "2", "inside of a sub";
+    {
+        my $*NATS = my $second = $server.client;
+        is value, "2", "each call uses its own \$*NATS";
+        $second.stop;
+    }
+    is value, "2", "and not the one of the previous call";
+}
+
+subtest "without a connection" => {
+    my %kv is Nats::KV["typed"];
+    throws-like { %kv.get: "a" }, Nats::Error, :message(/ '$*NATS' /);
+}
+
 $nats.stop;
 done-testing;

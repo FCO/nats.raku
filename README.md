@@ -253,6 +253,17 @@ say %kv<color>;
 whenever %kv { say "{ .key } is now { .value }" }    # the current values and every change
 ```
 
+The variable can also be the bucket. The connection comes from `$*NATS`, on the first use:
+
+```raku
+my $*NATS = $nats;
+
+my %kv is Nats::KV["config", :5history];
+await %kv.create;                                    # only if it can be missing
+
+my %other := Nats::KV[$name].new;                    # when the name is on a variable
+```
+
 The subscripts accept the options of `.get`, `.put` and `.delete`:
 
 ```raku
@@ -293,6 +304,8 @@ say %files.slurp: "notes";
   * `.info: $name`, `.list`, `.update-info`, `.link`, `.delete`, `.supply` (the changes)
 
   * `.create`, `.update`, `.seal`, `.destroy`
+
+  * `my %files is Nats::ObjectStore["files"]` uses the store from `$*NATS`, like `Nats::KV`
 
 AUTHOR
 ======
