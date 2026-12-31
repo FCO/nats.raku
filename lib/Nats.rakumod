@@ -32,7 +32,7 @@ has Str() $.nkey;
 has       $.jwt;
 has IO()  $.creds;
 
-# TLS, with the options of IO::Socket::Async::SSL (:ca-file, :insecure...)
+# TLS, with the options of IO::Socket::Async::SSL (:ca-file, :insecure...), :certificate-file and :private-key-file
 has Bool() $.tls       = False;
 has Bool   $.tls-first = False;
 has        %.tls-options;
@@ -172,8 +172,14 @@ my role Nudgeable {
 method !upgrade(Str $host) {
     my \SSL = try (require IO::Socket::Async::SSL);
     die Nats::Error.new: :message("Install IO::Socket::Async::SSL to use TLS") if SSL =:= Nil;
-    my $plain = $!socket but Nudgeable;
-    $!socket = await SSL.upgrade-client: $plain, :$host, |%!tls-options;
+    my $plain   = $!socket but Nudgeable;
+    my %options = %!tls-options;
+    my $class   = SSL;
+    with %options<certificate-file>:delete -> $certificate {
+        require Nats::Crypto <&with-certificate>;
+        $class = with-certificate SSL, $certificate, %options<private-key-file>:delete // $certificate;
+    }
+    $!socket = await $class.upgrade-client: $plain, :$host, |%options;
     $plain.nudge;
     $!secure = True;
 }
@@ -756,7 +762,7 @@ Without C<:servers> it uses the C<NATS_URL> environment variable or C<nats://127
 The URLs can be C<nats://>, C<tls://>, C<ws://> or C<wss://>. C<NATS_DEBUG> shows what is going on.
 
 =item C<:user>, C<:password>, C<:token>, C<:nkey> (the seed), C<:jwt>, C<:creds> (a file): authentication. The first three and the C<:jwt> can also be a block, called on each connection
-=item C<:tls>, C<:tls-first>, C<:tls-options>: TLS, it needs C<IO::Socket::Async::SSL> installed. The options go to it: C<:ca-file>, C<:insecure>... It doesn't have client certificates
+=item C<:tls>, C<:tls-first>, C<:tls-options>: TLS, it needs C<IO::Socket::Async::SSL> installed. The options go to it: C<:ca-file>, C<:insecure>... For a client certificate use C<:certificate-file> and C<:private-key-file>
 =item C<:!reconnect>, C<:max-reconnects> (-1 is forever), C<:reconnect-wait>, C<:reconnect-jitter>, C<:reconnect-buffer>, C<:retry-connect>: what to do when it loses the connection. What is published meanwhile is sent after the reconnection
 =item C<:connect-timeout>, C<:ping-interval>, C<:max-pings-out>: when to give up on a server
 =item C<:!randomize>, C<:!discover-servers>: how to choose the server

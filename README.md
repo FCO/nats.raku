@@ -60,7 +60,7 @@ Without `:servers` it uses the `NATS_URL` environment variable or `nats://127.0.
 
   * `:user`, `:password`, `:token`, `:nkey` (the seed), `:jwt`, `:creds` (a file): authentication. The first three and the `:jwt` can also be a block, called on each connection
 
-  * `:tls`, `:tls-first`, `:tls-options`: TLS, it needs `IO::Socket::Async::SSL` installed. The options go to it: `:ca-file`, `:insecure`... It doesn't have client certificates
+  * `:tls`, `:tls-first`, `:tls-options`: TLS, it needs `IO::Socket::Async::SSL` installed. The options go to it: `:ca-file`, `:insecure`... For a client certificate use `:certificate-file` and `:private-key-file`
 
   * `:!reconnect`, `:max-reconnects` (-1 is forever), `:reconnect-wait`, `:reconnect-jitter`, `:reconnect-buffer`, `:retry-connect`: what to do when it loses the connection. What is published meanwhile is sent after the reconnection
 

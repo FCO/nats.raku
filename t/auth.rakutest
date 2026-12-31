@@ -120,6 +120,14 @@ if (try require IO::Socket::Async::SSL) === Nil || !run(<openssl version>, :out,
     round-trip "handshake first", :servers["nats://localhost:{ $first.port }"], :tls, :tls-first, :tls-options{ :$ca-file };
     $first.clean;
 
+    my $mutual = NatsServer.new(:config($tls.subst: "}", ", ca_file: '$ca-file', verify: true }")).start;
+    my %files  = :$ca-file, :certificate-file($ca-file), :private-key-file($dir.add: "key.pem");
+    round-trip "client certificate", :servers["tls://localhost:{ $mutual.port }"], :tls-options(%files);
+    for "without a certificate" => %( :$ca-file ), "with the wrong key" => %( |%files, :private-key-file($ca-file) ) {
+        throws-like { await Nats.new(:servers["tls://localhost:{ $mutual.port }"], :tls-options(.value)).start }, Nats::Error, .key;
+    }
+    $mutual.clean;
+
     my $plain = NatsServer.new.start;
     throws-like { await Nats.new(:servers[$plain.url], :tls).start }, Nats::Error, "the server doesn't have it";
     $plain.clean;
