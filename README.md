@@ -122,13 +122,16 @@ On the other side, a message that expects an answer has `.reply`, `.reply-json` 
 SUBSCRIPTIONS
 =============
 
-`Nats::Subscriptions` exports `subscriptions`, where the signature of each block says the subject. The types are checked and the message is in `message`.
+`Nats::Subscriptions` exports `subscriptions`, where the signature of each block says the subject. The types are checked and the message is in `message`. Its documentation has the details.
 
 ```raku
 subscriptions {
     subscribe -> "orders", Int $id, "created" { ... }  # orders.*.created
     subscribe -> "logs", *@path               { ... }  # logs.>
     subscribe :queue<workers>, -> "jobs", $   { ... }
+
+    # from a consumer of a stream, acked when the block ends
+    subscribe :stream<orders>, :durable<worker>, :transaction, -> "orders", Int $id { ... }
 }
 ```
 

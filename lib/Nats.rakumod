@@ -186,8 +186,10 @@ method !upgrade(Str $host) {
 
 method !listen {
     my $socket = $!socket;
-    $!tap = $socket.Supply(:bin).tap:
+    # The INFO may arrive before .tap returns
+    $socket.Supply(:bin).tap:
         { self!read: $_ if $socket === $!socket },
+        tap  => { $!tap = $_ },
         done => { self!disconnected: $socket },
         quit => { self!disconnected: $socket };
 }
@@ -818,13 +820,16 @@ On the other side, a message that expects an answer has C<.reply>, C<.reply-json
 =head1 SUBSCRIPTIONS
 
 C<Nats::Subscriptions> exports C<subscriptions>, where the signature of each block says the
-subject. The types are checked and the message is in C<message>.
+subject. The types are checked and the message is in C<message>. Its documentation has the details.
 
 =begin code :lang<raku>
 subscriptions {
     subscribe -> "orders", Int $id, "created" { ... }  # orders.*.created
     subscribe -> "logs", *@path               { ... }  # logs.>
     subscribe :queue<workers>, -> "jobs", $   { ... }
+
+    # from a consumer of a stream, acked when the block ends
+    subscribe :stream<orders>, :durable<worker>, :transaction, -> "orders", Int $id { ... }
 }
 =end code
 
