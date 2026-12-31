@@ -20,7 +20,10 @@ can-ok Nats, 'supply';
 
 my Supplier $supplier .= new;
 
-my $conn         = mocked IO::Socket::Async, returning => { Supply => server-supply($supplier) }
+my Promise $closed .= new;
+my $conn         = mocked IO::Socket::Async,
+    returning  => { Supply => server-supply($supplier) },
+    overriding => { close => { $closed.keep } }
 my $socket-class = mocked IO::Socket::Async, returning => { connect => Promise.kept: $conn }
 
 my $nats = Nats.new: :$socket-class;
@@ -75,6 +78,8 @@ check-mock $conn,
 ;
 
 $nats.stop;
+# It's closed in another thread
+await Promise.anyof: $closed, Promise.in: 5;
 check-mock $conn, *.called("close", :once);
 
 done-testing
