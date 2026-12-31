@@ -94,13 +94,13 @@ if (try require IO::Socket::Async::SSL) === Nil || !run(<openssl version>, :out,
     my $dir = $*TMPDIR.add("nats-raku-tls-$*PID");
     $dir.mkdir;
     LEAVE run "rm", "-rf", $dir;
-    run |<openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -addext subjectAltName=DNS:localhost,IP:127.0.0.1>,
+    run |<openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 -addext subjectAltName=DNS:127.0.0.1>,
         "-keyout", $dir.add("key.pem"), "-out", $dir.add("cert.pem"), :err;
     my $tls = "tls \{ cert_file: '$dir/cert.pem', key_file: '$dir/key.pem' }";
     my $ca-file = ~$dir.add: "cert.pem";
     my $server = NatsServer.new(:config($tls)).start;
     LEAVE .clean with $server;
-    my $url = "nats://localhost:{ $server.port }";
+    my $url = "nats://127.0.0.1:{ $server.port }";
 
     sub round-trip(Str $name, |c) {
         my $nats = Nats.new: |c;
@@ -113,18 +113,18 @@ if (try require IO::Socket::Async::SSL) === Nil || !run(<openssl version>, :out,
         $nats.stop
     }
     round-trip "the server requires it", :servers[$url], :tls-options{ :$ca-file };
-    round-trip "tls://", :servers["tls://localhost:{ $server.port }"], :tls-options{ :$ca-file };
+    round-trip "tls://", :servers["tls://127.0.0.1:{ $server.port }"], :tls-options{ :$ca-file };
     throws-like { await Nats.new(:servers[$url]).start }, Nats::Error, "unknown certificate authority";
 
     my $first = NatsServer.new(:config($tls.subst: "}", ", handshake_first: true }")).start;
-    round-trip "handshake first", :servers["nats://localhost:{ $first.port }"], :tls, :tls-first, :tls-options{ :$ca-file };
+    round-trip "handshake first", :servers["nats://127.0.0.1:{ $first.port }"], :tls, :tls-first, :tls-options{ :$ca-file };
     $first.clean;
 
     my $mutual = NatsServer.new(:config($tls.subst: "}", ", ca_file: '$ca-file', verify: true }")).start;
     my %files  = :$ca-file, :certificate-file($ca-file), :private-key-file($dir.add: "key.pem");
-    round-trip "client certificate", :servers["tls://localhost:{ $mutual.port }"], :tls-options(%files);
+    round-trip "client certificate", :servers["tls://127.0.0.1:{ $mutual.port }"], :tls-options(%files);
     for "without a certificate" => %( :$ca-file ), "with the wrong key" => %( |%files, :private-key-file($ca-file) ) {
-        throws-like { await Nats.new(:servers["tls://localhost:{ $mutual.port }"], :tls-options(.value)).start }, Nats::Error, .key;
+        throws-like { await Nats.new(:servers["tls://127.0.0.1:{ $mutual.port }"], :tls-options(.value)).start }, Nats::Error, .key;
     }
     $mutual.clean;
 

@@ -64,13 +64,16 @@ sub to-map($obj --> Map()) {
 sub paged($nats, Str $subject, Str $key, *%options --> Supply) is export {
     supply {
         my $offset = 0;
-        loop {
-            my %page  = (await $nats.request: $subject, to-json to-api |%options, :$offset).json;
-            my @items = |(%page{$key} // ());
-            .emit for @items;
-            $offset += @items;
-            last if !@items || $offset >= %page<total>;
+        sub page {
+            whenever $nats.request: $subject, to-json to-api |%options, :$offset {
+                my %page  = .json;
+                my @items = |(%page{$key} // ());
+                .emit for @items;
+                $offset += @items;
+                @items && $offset < %page<total> ?? page() !! done
+            }
         }
+        page
     }
 }
 
@@ -193,8 +196,7 @@ class Nats::Stream {
     method stored(UInt :$batch = 100, *%config --> Supply) {
         supply {
             my $consumer = self.consumer: :ack-policy<none>, :mem-storage, :1num-replicas, :60inactive-threshold, |%config;
-            await $consumer.create;
-            my $left = (await $consumer.info).json<num_pending>;
+            my $left;
 
             sub more {
                 my $before = $left;
@@ -208,7 +210,13 @@ class Nats::Stream {
                 }
             }
 
-            $left ?? more() !! done;
+            # On older Rakudos an await inside of a supply can wait forever
+            whenever $consumer.create {
+                whenever $consumer.info {
+                    $left = .json<num_pending>;
+                    $left ?? more() !! done
+                }
+            }
             CLOSE { start { try await $consumer.delete } }
         }
     }

@@ -93,8 +93,9 @@ multi method put(Str $name, $content, UInt :$chunk-size = $!chunk-size, *%meta) 
         $sha.add: $chunk;
         $size += $chunk.bytes;
         $chunks++;
-        @acks.push: $!nats.publish: self!chunks($nuid), $chunk, :ack, :30timeout;
-        await @acks.splice if @acks >= 16;
+        @acks.push: $!nats.publish(self!chunks($nuid), $chunk, :ack, :30timeout).Promise;
+        # On older Rakudos an await inside of a react can wait forever
+        .result for @acks >= 16 ?? @acks.splice !! ();
     }
 
     react whenever blobs $content, $chunk-size -> $blob {
