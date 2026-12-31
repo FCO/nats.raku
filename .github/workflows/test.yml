@@ -18,6 +18,8 @@ jobs:
         run: zef install --deps-only .
       - name: Test
         run: zef -v test .
+        env:
+          NATS_URL: nats://localhost:4222
       - name: nats-server logs
         if: failure()
         run: docker logs nats

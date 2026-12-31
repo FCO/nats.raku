@@ -34,9 +34,9 @@ Build, Install, Lint, Test
 - Run a Single Test File
   - With prove6: `prove6 -Ilib -v t/message.rakutest`
   - Directly with raku: `raku -Ilib t/message.rakutest`
-- NATS server for `t/integration.rakutest`
-  - Same as CI: `docker run -d --network host nats:2.15 -js`
 - Integration Tests
+  - `t/integration.rakutest` needs a live server (`docker run -d --network host nats:2.15 -js`, as in CI) and is skipped unless `NATS_URL` is set:
+    `NATS_URL=nats://localhost:4222 raku -Ilib t/integration.rakutest`
   - From `integration-tests/1/`: `docker compose up --build`
   - Container `test` uses `ENTRYPOINT ["raku", "/test.raku"]` and requires `nats` service reachable with `NATS_SERVERS`.
 
