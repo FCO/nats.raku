@@ -1,8 +1,9 @@
 use JSON::Fast;
+use Nats::Adverbs;
 use Nats::Error;
 use Nats::Crypto;
 use Nats::JetStream;
-unit class Nats::ObjectStore does Associative does Iterable;
+unit class Nats::ObjectStore does Nats::Adverbs does Iterable;
 
 class Info {
     has Str  $.name is required;
@@ -219,8 +220,10 @@ method supply(Bool :$updates-only = False --> Supply) {
 
 method Supply { $.supply }
 
-# $store<name>
-method AT-KEY($name)               { self.slurp: ~$name, :bin if self{$name}:exists }
-method EXISTS-KEY($name)           { self.info(~$name).defined }
-method ASSIGN-KEY($name, $content) { self.put: ~$name, $content; $content }
-method DELETE-KEY($name)           { self.delete: ~$name }
+# The adverbs are the options of slurp and put: $store<name>:!bin
+method adverbs { <bin chunk-size description headers metadata> }
+
+method AT-KEY($name, Bool :$bin = True) { self.EXISTS-KEY($name) ?? self.slurp(~$name, :$bin) !! Nil }
+method EXISTS-KEY($name)                { self.info(~$name).defined }
+method ASSIGN-KEY($name, $content, |c)  { self.put: ~$name, $content, |c; $content }
+method DELETE-KEY($name)                { self.delete: ~$name }

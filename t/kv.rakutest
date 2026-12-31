@@ -100,6 +100,53 @@ subtest "as a hash" => {
     is-deeply @changes.sort.List, <a b c>, "whenever still gives the changes";
 }
 
+subtest "adverbs" => {
+    # With a history no key expires before the :limit-marker-ttl
+    my $kv = await $nats.kv("adverbs", :5history, :1limit-marker-ttl).create;
+    $kv<color>:new = "blue";
+    is $kv<color>, "blue", ":new";
+    throws-like { $kv<color>:new = "red" }, Nats::Error::API, ":new when it already exists";
+    $kv<color>:1revision = "red";
+    is $kv<color>, "red", "assigning with :revision";
+    throws-like { $kv<color>:1revision = "green" }, Nats::Error::API, "with an old :revision";
+    is $kv<color>:1revision, "blue", "reading a :revision";
+    my $old = $kv<color>:1revision;
+    is-deeply $old, "blue", "in a variable";
+    is-deeply $kv<color other>, ("red", Nil), "slice without adverbs";
+    is-deeply $kv<color other>:1revision, ("blue", Nil), "slice";
+    ok $kv<color>:exists:1revision, ":exists with :revision";
+    ok $kv<other>:!exists, ":!exists";
+    is-deeply $kv<color>:p, (:color("red")), "the adverbs of Raku are still there";
+
+    throws-like { $kv<color>:delete:1revision }, Nats::Error::API, ":delete with an old :revision";
+    is $kv<color>:delete:2revision, "red", ":delete gives the value";
+    is $kv.entries("color").elems, 3, "and keeps the history";
+    $kv<color>:delete:purge;
+    is $kv.entries("color").elems, 1, ":purge doesn't";
+
+    $kv<short>:1ttl = "x";
+    is $kv<short>, "x", ":ttl";
+    eventually { !$kv<short>.defined }, "expired";
+    throws-like { $kv<color>:revison(3) = "x" }, Nats::Error, "typo", :message(/revison/);
+    nok $kv<color>.defined, "nothing was stored";
+
+    my %kv := $kv;
+    %kv<a>:new = "1";
+    is %kv<a>, "1", "with %";
+    is %kv{"a"}:3revision, Nil, "a revision of another key";
+    %kv<x y>:new = 1, 2;
+    is-deeply %kv<x y>, ("1", "2"), "assigning to a slice";
+    is-deeply %kv<x y>:p.sort.List, (:x("1"), :y("2")), "slice with :p";
+    is-deeply %kv<x y>:exists.List, (True, True), "slice with :exists";
+    is-deeply %kv<x y>:delete.List, ("1", "2"), "slice with :delete";
+    %kv<count>  = 1;
+    %kv<count> += 2;
+    is %kv<count>, 3, "+=";
+    my %plain = :a<b>;
+    is %plain<a>:delete, "b", "a normal hash";
+    throws-like { %plain<a>:new }, Exception, "without the adverbs";
+}
+
 subtest "keys" => {
     my $kv = await $nats.kv("keys").create;
     is $kv.keys.elems, 0, "empty";
@@ -176,11 +223,11 @@ subtest "mirror and sources" => {
     my $origin = await $nats.kv("origin").create;
     $origin<a> = "1";
     my $mirror = await $nats.kv("mirror", :mirror{ :name<origin> }).create;
-    eventually { $mirror<a> eq "1" }, "mirror";
+    eventually { $mirror<a> ~~ "1" }, "mirror";
     $mirror<b> = "2";
     is $origin<b>, "2", "writes go to the origin";
     my $all = await $nats.kv("all", :sources["origin"]).create;
-    eventually { $all<a> eq "1" }, "sources";
+    eventually { $all<a> ~~ "1" }, "sources";
     is-deeply $all.keys.sort.List, <a b>, "with the keys in this bucket";
 }
 

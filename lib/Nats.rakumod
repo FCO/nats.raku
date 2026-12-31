@@ -1,3 +1,8 @@
+use Nats::Adverbs;
+
+# So everyone who uses Nats has the subscripts with adverbs
+sub EXPORT { %( '&postcircumfix:<{ }>' => &postcircumfix:<{ }> ) }
+
 unit class Nats;
 use URL;
 use JSON::Fast;
@@ -249,15 +254,17 @@ method !read-creds {
 # After the handshake: resubscribes and sends everything that was waiting for a connection
 method !connected {
     $!lock.protect: {
+        # Stopped while it was connecting
+        die Nats::Error::Closed.new: :message("The connection is closed") if $!status eq "closed";
         for %!subs.values.sort: *.sid {
             self!send: "SUB { (.subject, .queue // Empty, .sid).join: " " }\r\n";
             self!send: "UNSUB { .sid } { .max-messages - .delivered }\r\n" if .max-messages;
         }
         self!send: $_ for @!offline;
         @!offline = ();
-        $!status = "connected";
+        $!status  = "connected";
+        $!pinger  = Supply.interval($!ping-interval, $!ping-interval).tap: { try self!check-connection } if $!ping-interval > 0;
     }
-    $!pinger = Supply.interval($!ping-interval, $!ping-interval).tap: { self!check-connection } if $!ping-interval > 0;
     self!event: (:connected($!connected-to));
 }
 
@@ -943,6 +950,18 @@ say %kv<color>;
 whenever %kv { say "{ .key } is now { .value }" }    # the current values and every change
 =end code
 
+The subscripts accept the options of C<.get>, C<.put> and C<.delete>:
+
+=begin code :lang<raku>
+say %kv<color>:3revision;                            # the value of the revision 3
+%kv<color>:new = "blue";                             # only if it doesn't exist
+%kv<color>:3revision = "green";                      # only if the revision 3 is still the last one
+%kv<color>:60ttl = "yellow";                         # expires after 60 seconds
+%kv<color>:delete:purge;                             # its history too
+=end code
+
+The C<:ttl> needs a bucket with C<:limit-marker-ttl> and, if it has a C<:history>, that's also the minimum.
+
 =item C<.get: $key, :$revision> gives an entry, with C<.value>, C<.data>, C<.json>, C<.revision> and C<.created>
 =item C<.put: $key, $value> gives the revision. C<:new> only creates, C<:revision> only if nobody has changed it and C<:ttl> makes it expire
 =item C<.delete>, C<.purge>, C<.purge-deletes>, C<.keys: "a.*">, C<.entries: $key> (its history)
@@ -961,7 +980,7 @@ say %files.slurp: "notes";
 %files.get("photo.jpg").tap: { ... };                # one chunk at a time
 =end code
 
-=item C<%files<name>> is a C<Blob> with the content
+=item C<%files<name>> is a C<Blob> with the content, and C<%files<name>:!bin> a C<Str>. Assigning accepts the options of C<.put>: C<< %files<name>:description<bla> = "..." >>
 =item C<.info: $name>, C<.list>, C<.update-info>, C<.link>, C<.delete>, C<.supply> (the changes)
 =item C<.create>, C<.update>, C<.seal>, C<.destroy>
 

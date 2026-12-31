@@ -1,7 +1,8 @@
 use JSON::Fast;
+use Nats::Adverbs;
 use Nats::Error;
 use Nats::JetStream;
-unit class Nats::KV does Associative does Iterable;
+unit class Nats::KV does Nats::Adverbs does Iterable;
 
 # A value of a key in a moment
 class Entry {
@@ -167,7 +168,10 @@ method iterator { $.pairs.iterator }
 method list     { $.pairs.List }
 method elems    { $.keys.elems }
 
-method AT-KEY($key)             { .value with self.get: ~$key }
-method EXISTS-KEY($key)         { self.get(~$key).defined }
-method ASSIGN-KEY($key, $value) { self.put: ~$key, $value; $value }
-method DELETE-KEY($key)         { my $value = self{$key}; self.delete: ~$key; $value }
+# The adverbs are the options of get, put and delete: $kv<key>:new = "value"
+method adverbs { <revision new ttl purge> }
+
+method AT-KEY($key, |c)             { self.get(~$key, |c).?value // Nil }
+method EXISTS-KEY($key, |c)         { self.get(~$key, |c).defined }
+method ASSIGN-KEY($key, $value, |c) { self.put: ~$key, $value, |c; $value }
+method DELETE-KEY($key, |c)         { my $value = self.AT-KEY: $key; self.delete: ~$key, |c; $value }

@@ -82,6 +82,13 @@ subtest "as a hash" => {
     is $store<a>.decode, "content", "get";
     ok $store<a>:exists, ":exists";
     is-deeply $store.keys.List, ("a",), "keys";
+    is-deeply $store<a>:!bin, "content", ":!bin";
+    $store<note>:description<draft>:metadata{ :a<b> }:3chunk-size = "some text";
+    given $store.info: "note" {
+        is-deeply (.description, .metadata, .chunks), ("draft", { :a<b> }, 3), "assigning with adverbs";
+    }
+    $store<note>:delete;
+    throws-like { $store<a>:descripton<x> = "y" }, Nats::Error, "typo", :message(/descripton/);
     $store<a>:delete;
     nok $store<a>.defined, "delete";
 }

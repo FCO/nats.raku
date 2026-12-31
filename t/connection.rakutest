@@ -316,6 +316,18 @@ subtest "dead connection" => {
     $listener.close;
 }
 
+subtest "stop while it's reconnecting" => {
+    for ^10 {
+        my $other = $server.client: :reconnect-wait(0), :ping-interval(.05);
+        $other.force-reconnect;
+        sleep .001 * $_;
+        $other.stop;
+        sleep .1;
+        flunk "it's { $other.status }" unless $other.status eq "closed";
+    }
+    pass "it stays closed";
+}
+
 subtest "cluster" => {
     my $a = NatsServer.new;
     my $b = NatsServer.new;

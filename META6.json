@@ -18,6 +18,7 @@
   "provides": {
     "Nats": "lib/Nats.rakumod",
     "Nats::Actions": "lib/Nats/Actions.rakumod",
+    "Nats::Adverbs": "lib/Nats/Adverbs.rakumod",
     "Nats::Client": "lib/Nats/Client.rakumod",
     "Nats::Crypto": "lib/Nats/Crypto.rakumod",
     "Nats::Data": "lib/Nats/Data.rakumod",

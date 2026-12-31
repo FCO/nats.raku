@@ -253,6 +253,18 @@ say %kv<color>;
 whenever %kv { say "{ .key } is now { .value }" }    # the current values and every change
 ```
 
+The subscripts accept the options of `.get`, `.put` and `.delete`:
+
+```raku
+say %kv<color>:3revision;                            # the value of the revision 3
+%kv<color>:new = "blue";                             # only if it doesn't exist
+%kv<color>:3revision = "green";                      # only if the revision 3 is still the last one
+%kv<color>:60ttl = "yellow";                         # expires after 60 seconds
+%kv<color>:delete:purge;                             # its history too
+```
+
+The `:ttl` needs a bucket with `:limit-marker-ttl` and, if it has a `:history`, that's also the minimum.
+
   * `.get: $key, :$revision` gives an entry, with `.value`, `.data`, `.json`, `.revision` and `.created`
 
   * `.put: $key, $value` gives the revision. `:new` only creates, `:revision` only if nobody has changed it and `:ttl` makes it expire
@@ -276,7 +288,7 @@ say %files.slurp: "notes";
 %files.get("photo.jpg").tap: { ... };                # one chunk at a time
 ```
 
-  * `%files<name>` is a `Blob` with the content
+  * `%files<name>` is a `Blob` with the content, and `%files<name>:!bin` a `Str`. Assigning accepts the options of `.put`: `%files<name>:description<bla> = "..." `
 
   * `.info: $name`, `.list`, `.update-info`, `.link`, `.delete`, `.supply` (the changes)
 
