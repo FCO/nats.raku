@@ -72,6 +72,9 @@ subtest "listening creates it" => {
     is $stream.consumers.list.head.ack-wait, 7, "none of them has changed it";
     is (await $stream.consumers.list.head.fetch: 1, :no-wait, :1expires), Nil, "one from .consumers";
 
+    await $stream.consumer("worker", :8ack-wait).create;
+    is $stream.consumers.list.head.ack-wait, 8, "but an explicit .create does";
+
     my $pull = $stream.consumer: "pull";
     is-deeply $pull.fetch(2).list>>.payload, ("msg 0", "msg 1"), "fetch";
     await $stream.consumer("pull", :9ack-wait).update;

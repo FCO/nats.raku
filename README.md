@@ -222,7 +222,7 @@ Nats::Consumer
 
   * `.fetch: 10, :5expires`, `.fetch: 10, :no-wait`, `.next`: only some messages
 
-  * listening to a consumer creates it if it doesn't exist, `.create` is to create it before that. If it already exists it continues from where it was: with only the name it's used as it is, and with different options it quits with a `Nats::Error::API` instead of changing it
+  * listening to a consumer creates it if it doesn't exist, `.create` is to create it before that. If it already exists it continues from where it was: with only the name it's used as it is, and with different options it quits with a `Nats::Error::API` instead of changing it. An explicit `.create` changes it
 
   * `.create`, `.update`, `.delete`, `.info`, `.pause: $seconds`, `.resume`, `.reset`, `.unpin`
 
