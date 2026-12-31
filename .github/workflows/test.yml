@@ -17,9 +17,10 @@ jobs:
         run: |
           curl -sSfL "https://github.com/nats-io/nats-server/releases/download/$VERSION/nats-server-$VERSION-linux-amd64.tar.gz" | tar xz
           sudo mv "nats-server-$VERSION-linux-amd64/nats-server" /usr/local/bin
+      # Their own tests use fixed ports, that may be taken
       - name: Install dependencies
         run: |
-          zef install --deps-only .
-          zef install IO::Socket::Async::SSL
+          zef install --/test --deps-only .
+          zef install --/test IO::Socket::Async::SSL
       - name: Test
         run: zef -v test .
