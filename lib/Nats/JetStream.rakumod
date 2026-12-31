@@ -30,7 +30,7 @@ constant CONSUMER-MSG-NEXT = JS-API ~ '.CONSUMER.MSG.NEXT.%s.%s';
 sub to-map($obj, *%pars --> Map()) {
     $obj.^attributes.map: -> $attr {
         my $name = $attr.name.substr(2).subst: /'-'/, "_", :g;
-        next if %pars{$name}:e && !%pars{$name};
+        next if %pars{$name}:exists && !%pars{$name};
         my $val = $attr.get_value: $obj;
         next unless $val.defined && $val ~~ Str | Int | Positional | Associative;
         next if $val ~~ Bool && !$val;       # skip False booleans (defaults)

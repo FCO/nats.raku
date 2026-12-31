@@ -1,10 +1,25 @@
 name: test
-on: [ push, pull_request ]
+on:
+  push:
+    branches: [ main ]
+  pull_request:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - name: Test + coverage
-        with:
-          coverage: true
-        uses: JJ/raku-test-action@v2
+      - uses: actions/checkout@v7
+      - uses: Raku/setup-raku@v1
+      - name: Start nats-server with JetStream
+        run: |
+          docker run -d --name nats --network host nats:2.15 -js -m 8222
+          curl -sSf --retry 30 --retry-delay 1 --retry-all-errors http://localhost:8222/healthz
+      - name: Install dependencies
+        run: zef install --deps-only .
+      - name: Test
+        env:
+          NATS_URL: nats://localhost:4222
+        run: zef -v test .
+      - name: nats-server logs
+        if: failure()
+        run: docker logs nats

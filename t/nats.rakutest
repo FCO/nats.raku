@@ -3,6 +3,9 @@
 use Test;
 use Test::Mock;
 
+# These tests check the default URL
+%*ENV<NATS_URL>:delete;
+
 use lib 'lib';
 
 use Nats;
