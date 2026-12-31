@@ -48,7 +48,7 @@ has      $.stream       = self!build-stream;
 
 method !build-stream(*%pars) {
     die Nats::Error.new: :message("Invalid bucket name: '$!bucket'") unless $!bucket ~~ /^ <[\w-]>+ $/;
-    $!nats.stream: "OBJ_$!bucket", "\$O.$!bucket.C.>", "\$O.$!bucket.M.>",
+    $!nats.stream: "OBJ_$!bucket", "\$O.$!bucket.C.>", "\$O.$!bucket.M.>", :!creates,
         :$!description, :$!max-bytes, :$!storage, :$!num-replicas, :%!metadata, :%!placement,
         :max-age($!ttl), :discard<new>, :allow-direct, :allow-rollup-hdrs,
         |(:compression<s2> if $!compression), |%pars

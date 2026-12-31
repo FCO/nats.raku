@@ -629,7 +629,7 @@ method account-info { self.request: '$JS.API.INFO', :5timeout }
 # The streams, or only the ones that have this :subject
 method streams(Str :$subject) {
     paged(self, '$JS.API.STREAM.LIST', "streams", :$subject).map: {
-        Nats::Stream.new: :nats(self), |from-api .<config>
+        Nats::Stream.new: :nats(self), :!creates, |from-api .<config>
     }
 }
 
@@ -882,14 +882,16 @@ await $service.stop;                                 # after answering what has 
 
 =begin code :lang<raku>
 react whenever $nats.start {
-    whenever $nats.stream("orders", "orders.>", :max-age(3600)).create {
-        whenever .consumer: "worker", :ack-wait(60) {
-            say .payload;
-            .ack
-        }
+    whenever $nats.stream("orders", "orders.>", :max-age(3600)).consumer: "worker", :ack-wait(60) {
+        say .payload;
+        .ack
     }
 }
 =end code
+
+Listening to a stream, or to one of its consumers, creates what doesn't exist yet. The stream is only created
+if it has subjects, with just the name it has to exist already. If it exists with a different configuration
+it quits with a C<Nats::Error::API>. To create it without listening, for example to publish, use C<.create>.
 
 The attributes of C<Nats::Stream> and C<Nats::Consumer> are the options from the server, in
 kebab-case.

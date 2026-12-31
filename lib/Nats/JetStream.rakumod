@@ -57,7 +57,7 @@ sub from-api(%options --> Map()) is export {
 # The attributes of an object, without the ones that aren't configuration
 sub to-map($obj --> Map()) {
     my %options = $obj.^attributes(:local)
-        .grep({ .name.substr(2) ∉ <nats stream durable exists ready> })
+        .grep({ .name.substr(2) ∉ <nats stream durable exists ready parent creates> })
         .map: { .name.substr(2) => .get_value: $obj };
     to-api |%options
 }
@@ -127,16 +127,33 @@ class Nats::Stream {
     has        %.republish;
     has        %.subject-transform;
     has        %.consumer-limits;
+    # If listening to it creates it. Only with a name it would be easy to create a wrong one
+    has Bool    $.creates                  = ?(@!subjects || %!mirror || @!sources);
+    has Promise $!ready;
+
+    trusts Nats::Consumer;
 
     method !request(Str $template, *%options) {
         my %payload := to-api |%options;
         $!nats.request: $template.sprintf($!name), |(to-json %payload if %payload)
     }
 
-    # Emit the stream when it's done
-    method create { self!request(STREAM-CREATE, |self.&to-map).map: { self } }
-    method update { self!request(STREAM-UPDATE, |self.&to-map).map: { self } }
-    method delete { self!request: STREAM-DELETE }
+    # Emit the stream when it's done. Listening to the stream, or to one of its consumers, already creates it
+    method create { ($!ready = self!done: STREAM-CREATE).Supply }
+    method update { ($!ready = self!done: STREAM-UPDATE).Supply }
+    method delete {
+        $!ready = Nil;
+        self!request: STREAM-DELETE
+    }
+
+    method !done(Str $template --> Promise) { self!request($template, |self.&to-map).map({ self }).Promise }
+
+    # What has to be waited for before using it, if there is something
+    method !ready(--> Promise) {
+        return Promise unless $!creates;
+        return $!ready.status == Kept ?? Promise !! $!ready if $!ready.defined && $!ready.status != Broken;
+        $!ready = self!done: STREAM-CREATE
+    }
 
     method info(Str :$subjects-filter, Bool :$deleted-details, UInt :$offset) {
         self!request: STREAM-INFO, :$subjects-filter, :$deleted-details, :$offset
@@ -188,7 +205,7 @@ class Nats::Stream {
     }
 
     # Without a name it's an ephemeral one
-    multi method consumer(Str $name, |c) { Nats::Consumer.new: |c, :$!nats, :$name, :stream($!name) }
+    multi method consumer(Str $name, |c) { Nats::Consumer.new: |c, :$!nats, :$name, :stream($!name), :parent(self) }
     multi method consumer(*%config)      { self.consumer: $!nats.unique-id, :!durable, |%config }
 
     method consumers {
@@ -306,6 +323,7 @@ class Nats::Consumer {
     has Str()    @.priority-groups;
     has Str()    $.priority-policy;
     has Real()   $.priority-timeout;
+    has          $!parent is built;
     has Bool     $!exists is built = False;
     has Promise  $!ready;
 
@@ -328,7 +346,11 @@ class Nats::Consumer {
     }
 
     method !create(*%action --> Promise) {
-        self!request(CONSUMER-CREATE, :stream-name($!stream), :$.config, |%action).map({ self }).Promise
+        my &create = { self!request(CONSUMER-CREATE, :stream-name($!stream), :$.config, |%action).map({ self }).Promise }
+        with $!parent && $!parent!Nats::Stream::ready -> $stream {
+            return start { await $stream; await create }
+        }
+        create
     }
 
     # The consumer to listen to, it only asks the server for the first time. It never changes one that

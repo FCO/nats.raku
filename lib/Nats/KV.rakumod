@@ -45,7 +45,7 @@ has Str    $!prefix      = "\$KV.{ (%!mirror<name> // $!bucket).subst: /^ "KV_" 
 method !build-stream {
     die Nats::Error.new: :message("Invalid bucket name: '$!bucket'") unless $!bucket ~~ /^ <[\w-]>+ $/;
     die Nats::Error.new: :message("The history of a bucket goes from 1 to 64") unless $!history ~~ 1..64;
-    $!nats.stream: "KV_$!bucket",
+    $!nats.stream: "KV_$!bucket", :!creates,
         |(:subjects["\$KV.$!bucket.>"] unless %!mirror),
         :$!description, :$!storage, :$!max-bytes, :$!num-replicas, :%!metadata, :%!placement, :%!republish,
         :max-msgs-per-subject($!history),

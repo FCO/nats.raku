@@ -92,6 +92,30 @@ subtest "listening creates it" => {
     ok "NOPE" ∉ $nats.stream-names.list, "the stream isn't created";
 }
 
+subtest "listening creates the stream" => {
+    my @got;
+    my $stream = $nats.stream: "NEW", "new.>", :storage<memory>;
+    react {
+        whenever $stream { @got.push: .payload; done }
+        whenever Supply.interval(.1).head: 50 { $nats.publish: "new.a", "hi" }
+    }
+    is-deeply @got, ["hi"], "whenever stream";
+    is (await $nats.stream("NEW").supply.head).payload, "hi", "only the name uses the one that exists";
+    is (await $nats.stream("NEW", "new.>", :storage<memory>).consumer("a").next).payload, "hi", "the same options";
+    throws-like { await $nats.stream("NEW", "new.>", "other.>", :storage<memory>).consumer("b").next }, Nats::Error::API,
+        "other options", :err-code(10058);
+    throws-like { react whenever $nats.stream("NEW", "x") { done } }, Nats::Error::API, "other options with whenever";
+
+    my $consumer = $nats.stream("NEW2", "new2.>", :storage<memory>).consumer: "a";
+    nok $consumer.fetch(1, :no-wait).list, "a consumer creates both";
+    ok "NEW2" ∈ $nats.stream-names.list, "the stream exists";
+    is-deeply $nats.stream("NEW2").consumer-names.list.List, ("a",), "the consumer too";
+
+    throws-like { await $nats.stream("NOPE").supply.head }, Nats::Error::API, "only with the name it isn't created", :404code;
+    throws-like { $nats.kv("NOPE").keys.eager }, Nats::Error::API, "neither is a bucket";
+    nok $nats.stream-names.list.grep(/NOPE/), "nothing was created";
+}
+
 subtest "fetch" => {
     my $stream   = stream "FETCH", :5messages;
     my $consumer = await $stream.consumer("c").create;
