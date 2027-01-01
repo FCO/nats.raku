@@ -11,7 +11,7 @@ has IO::Path  $.dir       = $*TMPDIR.add: "nats-raku-{ $*PID }-$!port";
 has           $!proc;
 has Promise   $!running;
 
-sub binary { %*ENV<NATS_SERVER_BIN> // $*SPEC.path.map(*.IO.add: "nats-server").first(*.e).?Str }
+sub binary { %*ENV<NATS_SERVER_BIN> // ($*SPEC.path.map(*.IO.add: "nats-server").first(*.e) // "").Str }
 
 method available(--> Bool) { ?binary }
 
