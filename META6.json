@@ -24,6 +24,7 @@
     "Nats::Crypto": "lib/Nats/Crypto.rakumod",
     "Nats::Data": "lib/Nats/Data.rakumod",
     "Nats::Error": "lib/Nats/Error.rakumod",
+    "Nats::FastBatch": "lib/Nats/FastBatch.rakumod",
     "Nats::Grammar": "lib/Nats/Grammar.rakumod",
     "Nats::JetStream": "lib/Nats/JetStream.rakumod",
     "Nats::JetStream::Ackable": "lib/Nats/JetStream/Ackable.rakumod",
