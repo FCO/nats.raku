@@ -52,8 +52,8 @@ subtest "subjects" => {
     $nats.publish: $_ for @subjects;
     eventually { @got == @subjects }, "unusual subjects";
     is-deeply @got>>.subject, @subjects, "the same subjects";
-    throws-like { $nats.publish:   $_ }, Nats::Error, "publish: '$_' is invalid"   for "", "a b", "a..b", ".a", "a.", "a\r\nPING";
-    throws-like { $nats.subscribe: $_ }, Nats::Error, "subscribe: '$_' is invalid" for "", "a b", "a..b";
+    throws-like { $nats.publish:   $_ }, Nats::Error, "publish: { .raku } is invalid"   for "", "a b", "a..b", ".a", "a.", "a\r\nPING";
+    throws-like { $nats.subscribe: $_ }, Nats::Error, "subscribe: { .raku } is invalid" for "", "a b", "a..b";
     $nats.stop;
 }
 
