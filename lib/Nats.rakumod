@@ -903,9 +903,74 @@ whenever $service.endpoint: "echo" { .reply: .payload }
 
 say $service.stats;
 await $service.stop;                                 # after answering what has already arrived
-
-.say for $nats.services("calc", :verb<STATS>).list;  # or PING, INFO
 =end code
+
+=head2 Using a service
+
+For who uses it, a service is only a subject that answers, so it's a C<.request> like any other, no matter
+in which language the service was written. The arguments of a route go in the subject, and the others in
+the payload:
+
+=begin code :lang<raku>
+use Nats;
+use JSON::Fast;
+
+my $nats = Nats.new;
+await $nats.start;
+
+say (await $nats.request: "sum.1.2", :2timeout).json;                     # 3
+say (await $nats.request: "total", to-json([1, 2, 3]), :2timeout).json;   # 6
+say (await $nats.request: "v2.sum.1.2.3", :2timeout).json;                # 6, from the group v2
+=end code
+
+The name of the service isn't part of the subject. Without a C<:timeout> it waits for the answer forever.
+
+It's a C<Supply>, so it also works with C<whenever>. If the endpoint answers many times, C<:max-messages>
+says how many answers to wait for:
+
+=begin code :lang<raku>
+react {
+    whenever $nats.request: "sum.1.2", :2timeout { say .json }
+    whenever $nats.request: "countdown", :3max-messages, :2timeout { say .json }   # an endpoint that answers 3 times
+}
+=end code
+
+When something goes wrong it throws, or quits if it's on a C<whenever>:
+
+=begin code :lang<raku>
+{
+    say (await $nats.request: "sum.a.b", :2timeout).json;
+    CATCH {
+        when Nats::Error::Service      { note "{ .code }: { .message }" } # the service answered an error
+        when Nats::Error::NoResponders { note "it isn't running"        }
+        when Nats::Error::Timeout      { note "it took too long"        }
+    }
+}
+
+react whenever $nats.request: "sum.a.b", :2timeout {
+    say .json;
+    QUIT { when Nats::Error::Service { note "{ .code }: { .message }" } }
+}
+=end code
+
+C<.services> finds the services that are running. It's a C<Supply> with a hash for each instance that
+answers before the C<:timeout>, 1 second by default:
+
+=begin code :lang<raku>
+say "{ .<name> } { .<version> } { .<id> }" for $nats.services.list;       # all of them
+
+given await $nats.services("calc", :verb<INFO>).head {                    # the first one to answer
+    say .<description>;
+    say "{ .<name> }: { .<subject> }" for .<endpoints>.list;              # what it's possible to request
+}
+
+for $nats.services("calc", :verb<STATS>, :3timeout).list {
+    say "{ .<id> }: { .<endpoints>.map(*.<num_requests>).sum } requests";
+}
+=end code
+
+The C<:verb> can be C<PING> (the default), C<INFO> or C<STATS>, and with an id after the name only that
+instance answers. If there is none running it quits with C<Nats::Error::NoResponders>.
 
 =head1 JETSTREAM
 

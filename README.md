@@ -165,9 +165,70 @@ whenever $service.endpoint: "echo" { .reply: .payload }
 
 say $service.stats;
 await $service.stop;                                 # after answering what has already arrived
-
-.say for $nats.services("calc", :verb<STATS>).list;  # or PING, INFO
 ```
+
+Using a service
+---------------
+
+For who uses it, a service is only a subject that answers, so it's a `.request` like any other, no matter in which language the service was written. The arguments of a route go in the subject, and the others in the payload:
+
+```raku
+use Nats;
+use JSON::Fast;
+
+my $nats = Nats.new;
+await $nats.start;
+
+say (await $nats.request: "sum.1.2", :2timeout).json;                     # 3
+say (await $nats.request: "total", to-json([1, 2, 3]), :2timeout).json;   # 6
+say (await $nats.request: "v2.sum.1.2.3", :2timeout).json;                # 6, from the group v2
+```
+
+The name of the service isn't part of the subject. Without a `:timeout` it waits for the answer forever.
+
+It's a `Supply`, so it also works with `whenever`. If the endpoint answers many times, `:max-messages` says how many answers to wait for:
+
+```raku
+react {
+    whenever $nats.request: "sum.1.2", :2timeout { say .json }
+    whenever $nats.request: "countdown", :3max-messages, :2timeout { say .json }   # an endpoint that answers 3 times
+}
+```
+
+When something goes wrong it throws, or quits if it's on a `whenever`:
+
+```raku
+{
+    say (await $nats.request: "sum.a.b", :2timeout).json;
+    CATCH {
+        when Nats::Error::Service      { note "{ .code }: { .message }" } # the service answered an error
+        when Nats::Error::NoResponders { note "it isn't running"        }
+        when Nats::Error::Timeout      { note "it took too long"        }
+    }
+}
+
+react whenever $nats.request: "sum.a.b", :2timeout {
+    say .json;
+    QUIT { when Nats::Error::Service { note "{ .code }: { .message }" } }
+}
+```
+
+`.services` finds the services that are running. It's a `Supply` with a hash for each instance that answers before the `:timeout`, 1 second by default:
+
+```raku
+say "{ .<name> } { .<version> } { .<id> }" for $nats.services.list;       # all of them
+
+given await $nats.services("calc", :verb<INFO>).head {                    # the first one to answer
+    say .<description>;
+    say "{ .<name> }: { .<subject> }" for .<endpoints>.list;              # what it's possible to request
+}
+
+for $nats.services("calc", :verb<STATS>, :3timeout).list {
+    say "{ .<id> }: { .<endpoints>.map(*.<num_requests>).sum } requests";
+}
+```
+
+The `:verb` can be `PING` (the default), `INFO` or `STATS`, and with an id after the name only that instance answers. If there is none running it quits with `Nats::Error::NoResponders`.
 
 JETSTREAM
 =========
