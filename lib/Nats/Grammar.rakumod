@@ -33,7 +33,6 @@ token msg-option:sym<ERR>  { "-ERR" \h+ $<err-msg>=[\N*] }
 token msg-option:sym<PING> { <.sym> }
 token msg-option:sym<PONG> { <.sym> }
 token msg-option:sym<INFO> { <.sym> \h+ $<info>=[\N*] }
-# WORKAROUND(Raku++, mutsu): this should be {} <payload(+$<head><size>)>, but there the arguments don't
-# see a capture inside of another one
-# https://github.com/ash/rakupp/issues/415 https://github.com/tokuhirom/mutsu/issues/25914
-token msg-option:sym<MSG>  { :my UInt $size; <head> \n { $size = +$<head>.words.tail } <payload($size)> }
+# WORKAROUND(Raku++): this should be {} <payload(+$<head><size>)>, but there the arguments don't see a
+# capture inside of another one: https://github.com/ash/rakupp/issues/415
+token msg-option:sym<MSG>  { :my UInt $size; <head> \n { $size = +$<head><size> } <payload($size)> }

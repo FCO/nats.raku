@@ -30,8 +30,7 @@ multi postcircumfix:<{ }>(Nats::Adverbs:D \store, \key, \new, *%adverbs) is raw 
     (key.list Z new.list).map(-> (\key, \new) { store.ASSIGN-KEY: key, new, |%adverbs }).eager.List
 }
 
-# WORKAROUND(Raku++ 5.13.0, mutsu 2.1.0): there %kv<a b> = 1, 2 comes as only one key, a list. On mutsu
-# it is already fixed for the next release
+# WORKAROUND(Raku++): there %kv<a b> = 1, 2 comes as only one key, a list
 multi method ASSIGN-KEY(Iterable $keys, $values, |c) {
     ($keys.list Z $values.list).map(-> ($key, $value) { self.ASSIGN-KEY: $key, $value, |c }).eager.List
 }

@@ -1,7 +1,4 @@
-auth doesn't connect with some of the kinds of credentials
-connection sometimes the timeout of a request isn't thrown
-integration-client sometimes the timeout of a request isn't thrown
-jetstream-consumers the exception of a whenever loses its type
-kv :p on the operator with adverbs
-object-store the content doesn't arrive on a download
-request-timeout sometimes the timeout of a request isn't thrown
+auth doesn't connect with a client certificate
+jetstream-consumers an empty list of a supply is true, and an exception loses its type
+kv nextsame doesn't work on the operator with adverbs
+object-store stops when reading with the subscripts

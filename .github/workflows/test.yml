@@ -6,7 +6,7 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: Raku/setup-raku@v1
@@ -38,8 +38,10 @@ jobs:
             url: https://github.com/ash/rakupp/releases/download/v5.13.0/rakupp-linux-x86_64.tar.gz
             bin: rakupp/bin
             install: rakupp install --no-test JSON::Fast URL Test::Mock IO::Socket::Async::SSL
+          # The first version after 2.1.0 will have what it needs, until then it's built from a commit:
+          # url: https://github.com/tokuhirom/mutsu/releases/download/v2.1.0/mutsu-v2.1.0-linux-x64.tar.gz
           - name: mutsu
-            url: https://github.com/tokuhirom/mutsu/releases/download/v2.1.0/mutsu-v2.1.0-linux-x64.tar.gz
+            commit: cbdd1d28368cce7d5ca05db5e3ecc53825882a21
             bin: bin
             install: mzef install --/test JSON::Fast URL Test::Mock IO::Socket::Async::SSL
     steps:
@@ -50,11 +52,29 @@ jobs:
         run: |
           curl -sSfL "https://github.com/nats-io/nats-server/releases/download/$VERSION/nats-server-$VERSION-linux-amd64.tar.gz" | tar xz
           sudo mv "nats-server-$VERSION-linux-amd64/nats-server" /usr/local/bin
-      - name: Install ${{ matrix.name }}
+      - name: Download ${{ matrix.name }}
+        if: matrix.url
         run: |
-          mkdir "$RUNNER_TEMP/compiler"
-          curl -sSfL "${{ matrix.url }}" | tar xz -C "$RUNNER_TEMP/compiler"
-          echo "$RUNNER_TEMP/compiler/${{ matrix.bin }}" >> "$GITHUB_PATH"
+          mkdir ~/compiler
+          curl -sSfL "${{ matrix.url }}" | tar xz -C ~/compiler
+      - uses: actions/cache@v6
+        if: matrix.commit
+        id: built
+        with:
+          path: ~/compiler
+          key: ${{ matrix.name }}-${{ runner.os }}-${{ matrix.commit }}
+      - name: Build ${{ matrix.name }}
+        if: matrix.commit && steps.built.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/compiler/bin ~/compiler/share/mutsu "$RUNNER_TEMP/source"
+          curl -sSfL "https://github.com/tokuhirom/mutsu/archive/${{ matrix.commit }}.tar.gz" | tar xz --strip-components 1 -C "$RUNNER_TEMP/source"
+          cd "$RUNNER_TEMP/source"
+          rustup update stable
+          cargo build --release --locked --bin mutsu --bin mzef
+          cp target/release/{mutsu,mzef} ~/compiler/bin
+          cp -R vendor/zef modules ~/compiler/share/mutsu
+      - name: Put ${{ matrix.name }} on the PATH
+        run: echo "$HOME/compiler/${{ matrix.bin }}" >> "$GITHUB_PATH"
       - name: Install dependencies
         run: ${{ matrix.install }}
       - name: Test

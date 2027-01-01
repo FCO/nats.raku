@@ -504,7 +504,7 @@ method request(
     # .supply keeps the responses until someone taps it
     my $responses = $sub.supply;
     my $deadline = Promise.in: $_ with $timeout;
-    my $answers = supply {
+    supply {
         my $received = 0;
         whenever $responses {
             if .status || $jetstream || .header: "Nats-Service-Error-Code" { .throw with .error }
@@ -522,9 +522,6 @@ method request(
         }
         CLOSE $sub.unsubscribe if !$max-messages || $received < $max-messages;
     }
-    # WORKAROUND(mutsu 2.1.0): this should be only the supply, but awaiting on one that quits never ends.
-    # It's already fixed for the next release
-    $answers.map: { $_ }
 }
 
 multi method unsubscribe(Nats::Subscription $sub, UInt :$max-messages) {
