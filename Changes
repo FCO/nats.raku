@@ -2,6 +2,7 @@ Revision history for Nats
 
 {{$NEXT}}
     - The average of the stats of a service matches its processing time
+    - Document how to use a service as a client
 
 0.1.0  2027-01-01T05:54:23Z
     - Initial version
