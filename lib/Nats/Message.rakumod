@@ -19,7 +19,8 @@ submethod TWEAK(:$reply-to, UInt :$hsize) {
         self does Nats::JetStream::Ackable if .starts-with: '$JS.ACK.';
     }
     if $hsize {
-        self!parse-headers: $!data.subbuf(0, $hsize).decode;
+        # As on HTTP, what isn't UTF-8 is latin-1
+        self!parse-headers: .&{ (try .decode) // .decode: 'latin-1' } given $!data.subbuf: 0, $hsize;
         $!data .= subbuf: $hsize;
     } elsif $!payload.defined && $!payload.starts-with: 'NATS/1.0' {
         my ($head, $body) = $!payload.split: /\n\n/, 2;
@@ -54,11 +55,14 @@ method error {
     return Nats::Error::API.new: :code($!status), :message($!description)       if $!status && $!status >= 400;
     return Nats::Error::Service.new: :code($_), :message($.header("Nats-Service-Error") // "")
         with $.header: "Nats-Service-Error-Code";
-    return unless $.payload.contains: '"error"';
-    with (try $.json) {
+    # An answer from the API has neither of them, so the "error" is from what someone has stored
+    return if %!headers || self.?reply-to || !$.payload.contains: '"error"';
+    given try $.json {
         when Associative {
-            with .<error> {
-                Nats::Error::API.new: :message(.<description>), :code(.<code>), |(:err-code($_) with .<err_code>)
+            given .<error> {
+                when Associative {
+                    Nats::Error::API.new: :message(.<description>), :code(.<code>), |(:err-code($_) with .<err_code>)
+                }
             }
         }
     }

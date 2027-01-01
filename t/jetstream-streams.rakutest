@@ -108,6 +108,16 @@ subtest "counters and schedules" => {
     eventually { try (await $schedules.msg: :last<target>).payload eq "later" }, "scheduled message";
 }
 
+subtest "stored messages that are deleted while it reads" => {
+    my $stream = await $nats.stream("GONE", "gone", :storage<memory>, :consumer-limits{ :60inactive-threshold }).create;
+    await (^150).map: { $nats.publish: "gone", "$_", :ack }
+    my $count = 0;
+    my $start = now;
+    react whenever $stream.stored: :50batch { await $stream.delete-msg: 150 if ++$count == 20 }
+    is $count, 149, "all the others";
+    ok now - $start < 10, "without waiting for it";
+}
+
 subtest "stored messages" => {
     for :allow-direct, :!allow-direct -> $direct {
         my $name   = "MSG{ +$direct.value }";

@@ -218,7 +218,7 @@ react whenever $nats.request: "sum.a.b", :2timeout {
 ```raku
 say "{ .<name> } { .<version> } { .<id> }" for $nats.services.list;       # all of them
 
-given await $nats.services("calc", :verb<INFO>).head {                    # the first one to answer
+with await $nats.services("calc", :verb<INFO>).head {                     # the first one to answer
     say .<description>;
     say "{ .<name> }: { .<subject> }" for .<endpoints>.list;              # what it's possible to request
 }
@@ -228,7 +228,7 @@ for $nats.services("calc", :verb<STATS>, :3timeout).list {
 }
 ```
 
-The `:verb` can be `PING` (the default), `INFO` or `STATS`, and with an id after the name only that instance answers. If there is none running it quits with `Nats::Error::NoResponders`.
+The `:verb` can be `PING` (the default), `INFO` or `STATS`, and with an id after the name only that instance answers. If there is none running it's empty.
 
 JETSTREAM
 =========
@@ -244,7 +244,7 @@ react whenever $nats.start {
 
 Listening to a stream, or to one of its consumers, creates what doesn't exist yet. The stream is only created if it has subjects, with just the name it has to exist already. If it exists with a different configuration it quits with a `Nats::Error::API`. To create it without listening, for example to publish, use `.create`.
 
-The attributes of `Nats::Stream` and `Nats::Consumer` are the options from the server, in kebab-case.
+The attributes of `Nats::Stream` and `Nats::Consumer` are the options from the server, in kebab-case. The ones inside of another option too, like `:consumer-limits{ :5max-ack-pending }`.
 
 Publishing
 ----------

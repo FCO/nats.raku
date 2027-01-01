@@ -120,7 +120,7 @@ multi method put(Str $name, $content, UInt :$chunk-size = $!chunk-size, *%meta) 
 
 multi blobs(Supply $_, $)            { $_ }
 multi blobs(Blob $_, $)              { Supply.from-list: ($_,) }
-multi blobs(IO::Handle $_, $size)    { .Supply: :$size, :bin }
+multi blobs(IO::Handle $_, $size)    { .encoding: Nil; .Supply: :$size }
 multi blobs(IO::Path $_, $size)      { .open(:bin).Supply: :$size }
 multi blobs(Str() $_, $)             { Supply.from-list: (.encode,) }
 
@@ -156,9 +156,11 @@ method slurp(Str $name, Bool :$bin = False) {
 
 # Writes the content on a file
 method download(Str $name, IO() $file = $name.IO) {
-    my $handle = $file.open: :w, :bin;
+    # Before opening the file, it may not exist
+    my $content = self.get: $name;
+    my $handle  = $file.open: :w, :bin;
     LEAVE .close with $handle;
-    react whenever self.get: $name { $handle.write: $_ }
+    react whenever $content { $handle.write: $_ }
     $file
 }
 

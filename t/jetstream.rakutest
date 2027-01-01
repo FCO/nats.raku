@@ -42,6 +42,16 @@ given requested { Nats::Stream.new(:nats($_), :name<MY>).consumer("C", :!durable
 
 is requested({ Nats::Stream.new(:nats($_), :name<MY>).info }), \('$JS.API.STREAM.INFO.MY'), "without options there is no payload";
 
+is-deeply from-json(to-json to-api(
+    :consumer-limits{ :5max-ack-pending, :60inactive-threshold },
+    :sources[{ :name<a>, :3opt-start-seq, :subject-transforms[{ :src<a>, :dest<b> },] },],
+    :metadata{ :my-key<x>, :expires<never> }, :mirror{ :name<b>, :opt_start_seq(1) },
+)), {
+    :consumer_limits{ :max_ack_pending(5), :inactive_threshold(60_000_000_000) },
+    :sources[{ :name<a>, :opt_start_seq(3), :subject_transforms[{ :src<a>, :dest<b> },] },],
+    :metadata{ :my-key<x>, :expires<never> }, :mirror{ :name<b>, :opt_start_seq(1) },
+}, "options inside of options";
+
 is-deeply from-api({ :max_age(1_500_000_000), :max_msgs(3) }), Map.new((:max-age(1.5), :max-msgs(3))), "from-api";
 
 done-testing;

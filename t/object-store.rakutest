@@ -76,6 +76,17 @@ subtest "files and supplies" => {
     is $size, 300_000, "get in a react";
 }
 
+subtest "file that's already there" => {
+    my $store = await $nats.object-store("there").create;
+    my $file  = $*TMPDIR.add: "nats-raku-there-$*PID";
+    LEAVE .unlink with $file;
+    $file.spurt: "important ação";
+    throws-like { $store.download: "nope", $file }, Nats::Error, "download of what doesn't exist";
+    is $file.slurp, "important ação", "doesn't change the file";
+    given $file.open { $store.put: "text", $_; .close }
+    is $store.slurp("text"), "important ação", "handle opened as text";
+}
+
 subtest "as a hash" => {
     my $store = await $nats.object-store("hash").create;
     $store<a> = "content";

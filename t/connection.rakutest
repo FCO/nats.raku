@@ -45,6 +45,22 @@ subtest "headers" => {
     $nats.stop;
 }
 
+subtest "headers that aren't UTF-8" => {
+    my $nats = $server.client;
+    my @got := collect $nats.subscribe("latin").supply;
+    await $nats.flush;
+    my $headers = "NATS/1.0\r\nName: ".encode ~ Buf.new(0xE9) ~ "\r\n\r\n".encode;
+    given IO::Socket::INET.new: :host<127.0.0.1>, :port($server.port) {
+        .write: "CONNECT \{\"headers\":true,\"verbose\":false}\r\nHPUB latin { $headers.bytes } { $headers.bytes + 2 }\r\n".encode
+            ~ $headers ~ "hi\r\nPUB latin 5\r\nafter\r\n".encode;
+        eventually { @got == 2 }, "it's still working";
+        .close
+    }
+    is-deeply @got>>.payload, ["hi", "after"], "payloads";
+    is @got.head.?header("Name"), "é", "it's read as latin-1";
+    $nats.stop;
+}
+
 subtest "subjects" => {
     my $nats = $server.client;
     my @got := collect $nats.subscribe(">").supply;
@@ -402,6 +418,69 @@ subtest "the previous socket ends while it's reconnecting" => {
     eventually { $nats.stats<reconnects> == 1 }, "reconnected";
     is @ends.elems, 2, "on the first try";
     $nats.stop;
+}
+
+subtest "ping and flush without a connection" => {
+    my $own  = NatsServer.new.start;
+    my $nats = Nats.new: :servers[$own.url], :reconnect-wait(.2);
+    my $start = $nats.start;
+    my $flush = $nats.flush;
+    lives-ok { await $start }, "a flush before the end of the handshake doesn't break it";
+    lives-ok { await $flush }, "and it's answered after it";
+
+    $own.stop;
+    eventually { $nats.status eq "reconnecting" }, "disconnected";
+    my @promises = $nats.flush, $nats.ping;
+    sleep .5;
+    $own.start;
+    await Promise.anyof: Promise.allof(@promises), Promise.in: 8;
+    is-deeply @promises>>.status, [Kept, Kept], "they wait for the reconnection";
+
+    $own.stop;
+    eventually { $nats.status eq "reconnecting" }, "disconnected again";
+    my $ping  = $nats.ping;
+    my $start-offline = now;
+    $nats.publish: "offline", $_ for ^5000;
+    ok now - $start-offline < 5, "publishing while it's disconnected is fast";
+    my $drain = $nats.drain;
+    $own.start;
+    lives-ok { await $drain }, "drain waits for the reconnection";
+    is $nats.status, "closed", "and closes";
+    throws-like { await $nats.ping }, Nats::Error::Closed, "ping after that";
+    $own.clean;
+}
+
+subtest "a request when the connection is closed" => {
+    my $nats = $server.client;
+    $nats.subscribe: "never";
+    my $answer = $nats.request("never").Promise;
+    await $nats.flush;
+    $nats.stop;
+    throws-like { await $answer }, Nats::Error::Closed, "it's an error";
+}
+
+subtest "statistics with many threads" => {
+    my $nats = $server.client;
+    await (^4).map: { start { $nats.publish: "stats", "x" for ^2000 } }
+    is-deeply $nats.stats<out-msgs out-bytes>, (8000, 8000), "nothing is lost";
+    $nats.stop;
+}
+
+subtest "credentials of a cluster" => {
+    my @ports  = NatsServer.new.port xx 2;
+    my @routes = @ports.map: { "nats://127.0.0.1:$_" }
+    for "authorization \{ user: u, password: p }" => "u:p", "authorization \{ token: secret }" => "secret" -> (:key($config), :value($login)) {
+        my @servers = ^2 .map: -> $i {
+            NatsServer.new(:$config, :args["--cluster_name", "auth", "--cluster", @routes[$i], "--routes", @routes[1 - $i]]).start
+        }
+        my $nats = Nats.new: :servers["nats://$login@127.0.0.1:{ @servers[0].port }"], :reconnect-wait(.1);
+        await $nats.start;
+        eventually { $nats.servers == 2 }, "discovered only the other server";
+        @servers[0].stop;
+        eventually { $nats.status eq "connected" && $nats.connected-to.port == @servers[1].port }, "it has the same credentials";
+        $nats.stop;
+        .clean for @servers;
+    }
 }
 
 subtest "cluster" => {

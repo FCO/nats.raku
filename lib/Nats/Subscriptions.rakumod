@@ -17,6 +17,8 @@ multi subscribe(&block, Str :$queue, UInt :$max-messages) is export {
                 given route-args $*MESSAGE.subject {
                     block |$_ when &block.signature
                 }
+                # Otherwise it would end the whole program
+                CATCH { default { note "{ message.subject }: { .message }" } }
             }
         }
     }
@@ -105,7 +107,8 @@ The signature of the block is the subject: literals are themselves, any other
 parameter is a C<*> and a slurpy is a C<< > >>. A message only runs the block if it
 matches the signature, and it's available on C<message>.
 
-Without C<:stream> it's a core NATS subscription, that accepts C<:queue> and C<:max-messages>.
+Without C<:stream> it's a core NATS subscription, that accepts C<:queue> and C<:max-messages>. If the
+block dies the error goes to C<$*ERR> and it goes on with the next message.
 
 With C<:stream> the messages come from a JetStream consumer, created on C<start>. The stream must already exist.
 

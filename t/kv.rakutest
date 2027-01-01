@@ -44,6 +44,10 @@ subtest "basics" => {
     is-deeply $kv.get("bin").data.list, (0, 255), "binary";
     $kv.put: "json", '{"a": 1}';
     is $kv.get("json").json<a>, 1, "json";
+    for '{"error":"boom"}', '{"error":{"code":5,"description":"x"}}' {
+        $kv.put: "json", $_;
+        is $kv<json>, $_, "a value like an error: $_";
+    }
     throws-like { $kv.put: $_, "x" }, Nats::Error, "invalid key: '$_'" for "", ".a", "a.", "a b", "a*", ">";
     throws-like { $nats.kv: $_ },     Nats::Error, "invalid bucket: '$_'" for "", "a.b", "a b";
     is $nats.kv("basic").get("age").value, "22", "without create";

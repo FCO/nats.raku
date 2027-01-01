@@ -48,6 +48,20 @@ subtest "start" => {
     await $service.stop;
 }
 
+
+subtest "a route that dies" => {
+    my @got;
+    my $client = Nats::Client.new: :nats($server.client), subscriptions => subscriptions {
+        subscribe -> "dies", $what { die "an expected error" if $what eq "now"; @got.push: $what }
+    }
+    await $client.start;
+    await $client.nats.flush;
+    $nats.publish: "dies.$_" for <before now after>;
+    for ^50 { last if @got == 2; sleep .1 }
+    is-deeply @got, [<before after>], "goes on with the next messages";
+    $client.stop;
+}
+
 subtest "routes" => {
     my $service = $nats.service: "calc", :version<1.0.0>;
     $service.endpoint: -> "sum", Int $a, Int $b { $a + $b };
@@ -117,7 +131,7 @@ subtest "monitoring" => {
     @services>>.reset;
     is @services>>.stats.map(*<endpoints>.head<num_requests>).sum, 0, "reset";
     await @services>>.stop;
-    throws-like { await $nats.services: "monitored", :timeout(.5) }, Nats::Error::NoResponders, "stopped";
+    is-deeply $nats.services("monitored", :timeout(.5)).list.List, (), "stopped";
 }
 
 subtest "queues" => {

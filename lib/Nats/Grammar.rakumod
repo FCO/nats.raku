@@ -22,11 +22,12 @@ token payload(UInt $size) {
 }
 token head {
     [
-        | "MSG"  \h+ <subject> \h+ <sid> \h+ [ <reply-to=.subject> \h+ ]??              <size>
-        | "HMSG" \h+ <subject> \h+ <sid> \h+ [ <reply-to=.subject> \h+ ]?? <hsize> \h+ <size>
+        | "MSG"  \h+ <subject> \h+ <sid> \h+ [ <reply-to=.subject> \h+ <?before \d+ <.eol>> ]? <size>
+        | "HMSG" \h+ <subject> \h+ <sid> \h+ [ <reply-to=.subject> \h+ <?before \d+ \h+ \d+ <.eol>> ]? <hsize> \h+ <size>
     ]
-    <?before \n | $>
+    <.eol>
 }
+token eol { <?before \n | $> }
 proto token msg-option     { * }
 token msg-option:sym<OK>   { "+OK" }
 token msg-option:sym<ERR>  { "-ERR" \h+ $<err-msg>=[\N*] }

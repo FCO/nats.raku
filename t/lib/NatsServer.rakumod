@@ -36,8 +36,8 @@ method start {
     self
 }
 
-method stop {
-    $!proc.kill: SIGKILL;
+method stop(Signal :$signal = SIGKILL) {
+    $!proc.kill: $signal;
     # Sinking it would throw because of the signal
     my $ = try await $!running;
     self
