@@ -21,7 +21,7 @@ jobs:
       - name: Install dependencies
         run: |
           zef install --/test --deps-only .
-          zef install --/test IO::Socket::Async::SSL
+          zef install --/test Test::Mock IO::Socket::Async::SSL
       - name: Test
         run: zef -v test .
 

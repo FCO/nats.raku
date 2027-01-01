@@ -1,9 +1,9 @@
-[![test](https://github.com/FCO/nats/actions/workflows/test.yml/badge.svg)](https://github.com/FCO/nats/actions/workflows/test.yml)
+[![Actions Status](https://github.com/FCO/nats.raku/actions/workflows/test.yml/badge.svg)](https://github.com/FCO/nats.raku/actions)
 
 NAME
 ====
 
-Nats - client for NATS
+Nats - NATS client for Raku with JetStream support
 
 SYNOPSIS
 ========

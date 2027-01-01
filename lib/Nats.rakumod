@@ -741,7 +741,7 @@ method !together(&block) {
 
 =head1 NAME
 
-Nats - client for NATS
+Nats - NATS client for Raku with JetStream support
 
 =head1 SYNOPSIS
 

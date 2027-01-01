@@ -4,3 +4,5 @@ Revision history for Nats
     - Initial version
     - Reconnection, drain, events, statistics, TLS, WebSocket, and authentication by token, NKey, JWT and creds
     - JetStream with supplies, transactions, Key-Value, Object Store and Services
+    - Fast batch publishing with .publish-fast
+    - Cro-like routes for subscriptions, services and streams
