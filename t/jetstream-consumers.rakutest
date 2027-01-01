@@ -161,6 +161,21 @@ subtest "supply" => {
     ok $quit, "noticed";
 }
 
+subtest "limits of the consumer" => {
+    my $stream = stream "LIM", :25messages;
+    for :max-batch(10), :max-expires(2) -> $limit {
+        my $consumer = $stream.consumer: $limit.key, |$limit;
+        my @got;
+        my $tap = $consumer.supply.tap: { @got.push: $_; .ack }
+        eventually { @got == 25 }, "supply respects $limit.key()";
+        $tap.close;
+    }
+    my $consumer = $stream.consumer: "max-batch";
+    throws-like { $consumer.fetch(11).eager },          Nats::Error::API, "fetch with more than that", :409code;
+    throws-like { react whenever $consumer.supply: :11batch {} }, Nats::Error::API, "supply with more than that", :409code;
+    throws-like { react whenever $stream.consumer("small").supply: :1max-bytes {} }, Nats::Error::API, "no message fits", :409code;
+}
+
 subtest "acks" => {
     my $stream   = stream "ACK", :1messages;
     my $consumer = await $stream.consumer("c", :ack-wait(1)).create;
@@ -233,6 +248,23 @@ subtest "ordered" => {
     is @all.unique.elems, 301, "without repeating";
     $tap.close;
     eventually { $stream.consumers.list == 0 }, "removes its consumer";
+
+    my @timed;
+    $tap = $stream.supply(:idle-heartbeat(.5), :deliver-policy<by_start_time>, :opt-start-time(DateTime.now.earlier: :1hour))
+        .tap: { @timed.push: .payload }
+    eventually { @timed == 301 }, "opt-start-time";
+    await $stream.consumers.list.map: *.delete;
+    await $nats.publish: "ORD.301", "msg 301", :ack;
+    eventually { @timed == 302 }, "it continues too";
+    $tap.close;
+
+    my $quit = Promise.new;
+    # Without the subjects, or it would create the stream again
+    $nats.stream("ORD").supply(:idle-heartbeat(.5)).tap: { ; }, quit => { $quit.keep: $_ };
+    sleep 1;
+    await $stream.delete;
+    await Promise.anyof: $quit, Promise.in: 5;
+    ok $quit && $quit.result ~~ Nats::Error::API, "but it quits when the stream is deleted";
 }
 
 subtest "priority groups" => {
@@ -270,6 +302,15 @@ subtest "reconnection" => {
     await $other.publish: "re", "after", :ack;
     eventually { @pull & @ordered == 2 }, "consumer and ordered continue";
     is-deeply (@pull, @ordered), ([<before after>], [<before after>]), "once each";
+
+    # Long enough for the requests to time out, and a server that says goodbye
+    $dir.stop: :signal(SIGTERM);
+    sleep 8;
+    $dir.start;
+    eventually { $other.status eq "connected" }, "connected after a long time";
+    await $other.publish: "re", "much later", :ack;
+    eventually { @pull & @ordered == 3 }, "they still continue";
+    is-deeply (@pull, @ordered), ([|<before after>, "much later"], [|<before after>, "much later"]), "once each again";
     $other.stop;
     $dir.clean;
 }

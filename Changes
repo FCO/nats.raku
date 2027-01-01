@@ -3,6 +3,17 @@ Revision history for Nats
 {{$NEXT}}
     - The average of the stats of a service matches its processing time
     - Document how to use a service as a client
+    - Headers that aren't UTF-8, or a route that dies, don't end the program anymore
+    - A message whose reply-to starts with a number isn't lost
+    - Stored values that look like an error (`{"error": ...}`) can be read
+    - Downloading an object that doesn't exist doesn't erase the file, and a handle opened as text can be stored
+    - Consumers respect their own max-batch and max-expires, and continue after the server restarts
+    - Listening to a stream or to a bucket survives long disconnections, also with opt-start-time
+    - .stored doesn't wait for messages that were deleted meanwhile
+    - .ping, .flush and .drain wait for the connection, and publishing without one is fast
+    - The servers discovered on a cluster use the credentials of the URL
+    - A request quits with Nats::Error::Closed when the connection is closed, and .services can be empty
+    - Options inside of other options can be in kebab-case, with the times in seconds
 
 0.1.0  2027-01-01T05:54:23Z
     - Initial version

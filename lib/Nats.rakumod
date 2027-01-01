@@ -72,11 +72,13 @@ has Tap      $!tap;
 has Tap      $!pinger;
 has          %.bucket-types;
 has          @!offline;
+has UInt     $!offline-size = 0;
 has          @!together;
 has Bool     $!together  = False;
 has Promise  $!start;
 has Promise  $!handshake;
 has Promise  @!pongs;
+has Promise  @!pings;
 
 has Bool() $!DEBUG = %*ENV<NATS_DEBUG>;
 
@@ -267,7 +269,9 @@ method !connected {
         }
         self!send: $_ for @!offline;
         @!offline = ();
+        $!offline-size = 0;
         $!status  = "connected";
+        self!send-ping: $_ for @!pings.splice;
         $!pinger  = Supply.interval($!ping-interval, $!ping-interval).tap: { try self!check-connection } if $!ping-interval > 0;
     }
     self!event: (:connected($!connected-to));
@@ -327,6 +331,7 @@ method !close {
         $!status = "closed";
     }
     self!close-socket;
+    for $!lock.protect({ @!pings.splice }) { .break: Nats::Error::Closed.new: :message("The connection is closed") }
     .done for %!subs.values;
     %!subs = ();
     self!event: (:closed);
@@ -336,11 +341,11 @@ method !close {
 # waiting to be sent and closes the connection
 multi method drain(--> Promise) {
     start {
-        my @subs = %!subs.values;
-        $!status = "draining";
-        await @subs.map: { self.drain: $_ };
+        # If it's reconnecting it waits for the new connection
+        $!lock.protect: { $!status = "draining" if $!status eq "connected" }
+        LEAVE self!close;
+        await %!subs.values.map: { self.drain: $_ };
         await self.flush;
-        self!close
     }
 }
 
@@ -413,14 +418,23 @@ method !handle-info(%info) {
     self!event: (:lame-duck($!connected-to)) if %info<ldm>;
     if $!discover-servers && %info<connect_urls> {
         my @new = %info<connect_urls>
-            .map({ URL.new: .contains("://") ?? $_ !! "{ $!connected-to.scheme }://$_" })
-            .grep: { .Str eq none @!servers.map: { "{ .scheme }://{ .hostname }:{ .port }" } };
+            .map({ self!with-credentials: URL.new: .contains("://") ?? $_ !! "{ $!connected-to.scheme }://$_" })
+            .grep: { .&address eq none @!servers.map: &address };
         if @new {
             @!servers.append: @new;
             self!event: (:discovered(@new)) if $!handshake;
         }
     }
     self!shake-hands if $!handshake.defined && !$!handshake && !@!pongs;
+}
+
+sub address($_) { "{ .scheme }://{ .hostname.split("@").tail }:{ .port // 4222 }" }
+
+# The servers of a cluster share the credentials that came on the URL
+method !with-credentials(URL $url) {
+    given $!connected-to {
+        $url.clone: :username(.username), :password(.password), :hostname(join "@", $!url-token // Empty, $url.hostname)
+    }
 }
 
 method !handle-error(Str $message) {
@@ -443,10 +457,17 @@ method !receive(Nats::Message $msg) {
 method ping(--> Promise) {
     my Promise $pong .= new;
     $!lock.protect: {
-        @!pongs.push: $pong;
-        self!print: "PING";
+        when self!online          { self!send-ping: $pong }
+        when $!status eq "closed" { die Nats::Error::Closed.new: :message("The connection is closed") }
+        # A pong before the handshake would be taken as the end of it
+        @!pings.push: $pong
     }
     $pong
+}
+
+method !send-ping(Promise $pong) {
+    @!pongs.push: $pong;
+    self!print: "PING"
 }
 
 # Kept when the server has received everything that has been published until now
@@ -512,7 +533,10 @@ method request(
             if .status || $jetstream || .header: "Nats-Service-Error-Code" { .throw with .error }
             .emit;
             done if ++$received == $max-messages;
-            LAST done;
+            LAST {
+                die Nats::Error::Closed.new: :message("The connection was closed before the answer from $subject") unless $received;
+                done
+            }
         }
         with $deadline {
             whenever $deadline {
@@ -583,8 +607,10 @@ method publish(
     die Nats::Error.new: :message("The payload is bigger than the server accepts ({ %!info<max_payload> } bytes)")
         if %!info<max_payload> && $size + $head-size > %!info<max_payload>;
 
-    %!stats<out-msgs>++;
-    %!stats<out-bytes> += $size;
+    $!lock.protect: {
+        %!stats<out-msgs>++;
+        %!stats<out-bytes> += $size;
+    }
     my $line = %headers
         ?? ("HPUB", $to, $reply-to // Empty, $head-size, $head-size + $size)
         !! ("PUB",  $to, $reply-to // Empty, $size);
@@ -672,9 +698,13 @@ method object-store(Str $bucket, |c) { Nats::ObjectStore[$bucket, :nats(self)].n
 
 method service(Str $name, |c) { Nats::Service.new: :nats(self), :$name, |c }
 
-# The running services that answered before the timeout. The verb can be PING, INFO or STATS
+# The running services that answered before the timeout, maybe none. The verb can be PING, INFO or STATS
 method services(Str $name?, Str $id?, Str :$verb = "PING", Real :$timeout = 1 --> Supply) {
-    self.request(join(".", '$SRV', $verb, |($name with $name), |($id with $id)), :$timeout, :0max-messages).map: *.json
+    my $answers = self.request: join(".", '$SRV', $verb, |($name with $name), |($id with $id)), :$timeout, :0max-messages;
+    supply whenever $answers {
+        .json.&emit;
+        QUIT { when Nats::Error::NoResponders | Nats::Error::Timeout { done } }
+    }
 }
 
 method !validate(Str $subject) {
@@ -712,8 +742,10 @@ method !print(*@msg, :$payload) {
 }
 
 method !keep-for-later($data) {
+    my $size = $data ~~ Blob ?? $data.bytes !! $data.chars;
     die Nats::Error.new: :message("Not connected and the reconnect buffer is full")
-        if ([+] ($data, |@!offline).map: { $_ ~~ Blob ?? .bytes !! .chars }) > $!reconnect-buffer;
+        if $!offline-size + $size > $!reconnect-buffer;
+    $!offline-size += $size;
     @!offline.push: $data
 }
 
@@ -959,7 +991,7 @@ answers before the C<:timeout>, 1 second by default:
 =begin code :lang<raku>
 say "{ .<name> } { .<version> } { .<id> }" for $nats.services.list;       # all of them
 
-given await $nats.services("calc", :verb<INFO>).head {                    # the first one to answer
+with await $nats.services("calc", :verb<INFO>).head {                     # the first one to answer
     say .<description>;
     say "{ .<name> }: { .<subject> }" for .<endpoints>.list;              # what it's possible to request
 }
@@ -970,7 +1002,7 @@ for $nats.services("calc", :verb<STATS>, :3timeout).list {
 =end code
 
 The C<:verb> can be C<PING> (the default), C<INFO> or C<STATS>, and with an id after the name only that
-instance answers. If there is none running it quits with C<Nats::Error::NoResponders>.
+instance answers. If there is none running it's empty.
 
 =head1 JETSTREAM
 
@@ -988,7 +1020,7 @@ if it has subjects, with just the name it has to exist already. If it exists wit
 it quits with a C<Nats::Error::API>. To create it without listening, for example to publish, use C<.create>.
 
 The attributes of C<Nats::Stream> and C<Nats::Consumer> are the options from the server, in
-kebab-case.
+kebab-case. The ones inside of another option too, like C<:consumer-limits{ :5max-ack-pending }>.
 
 =head2 Publishing
 

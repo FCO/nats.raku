@@ -35,6 +35,8 @@ constant ALREADY-EXISTS = 10148;
 constant NANOS     = 1_000_000_000;
 constant DURATIONS = set <max-age duplicate-window subject-delete-marker-ttl ack-wait inactive-threshold
     max-expires idle-heartbeat priority-timeout backoff expires>;
+# The options that have other options inside
+constant NESTED    = set <mirror sources external placement republish subject-transform subject-transforms consumer-limits>;
 
 # What is defined, from kebab-case and seconds to snake_case and nanoseconds
 sub to-api(*%options --> Map()) is export {
@@ -42,11 +44,14 @@ sub to-api(*%options --> Map()) is export {
         next if !.value.defined || .value ~~ Bool | Positional | Associative && !.value;
         .key.trans("-" => "_") => do given .value -> $value {
             when .key ∈ DURATIONS   { $value ~~ Positional ?? $value.map({ ($_ * NANOS).Int }).Array !! ($value * NANOS).Int }
+            when .key ∈ NESTED      { $value ~~ Positional ?? $value.map(&nested).Array !! nested $value }
             when $value ~~ DateTime { $value.utc.Str }
             default                 { $value }
         }
     }
 }
+
+sub nested($_) { $_ ~~ Associative ?? to-api |%$_ !! $_ }
 
 sub from-api(%options --> Map()) is export {
     %options.map: {
@@ -222,13 +227,22 @@ class Nats::Stream {
             my $left;
 
             sub more {
-                my $before = $left;
-                whenever $consumer.fetch: $left min $batch, :30expires {
+                my $asked = $left min $batch;
+                my $got   = 0;
+                whenever $consumer.fetch: $asked, :no-wait {
                     $left--;
+                    $got++;
                     .emit;
                     LAST {
-                        die Nats::Error::Timeout.new: :message("The messages stopped arriving") if $left == $before;
-                        $left ?? more() !! done
+                        if $got == $asked { $left ?? more() !! done }
+                        # Some of them may have been deleted after they were counted
+                        else {
+                            whenever $consumer.info {
+                                $left min= .json<num_pending>;
+                                die Nats::Error::Timeout.new: :message("The messages stopped arriving") if $left && !$got;
+                                $left ?? more() !! done
+                            }
+                        }
                     }
                 }
             }
@@ -249,6 +263,7 @@ class Nats::Stream {
     method supply(Real :$idle-heartbeat = 5, UInt :$opt-start-seq is copy, *%config --> Supply) {
         supply {
             my ($consumer, $created, $last-seen, $consumer-seq);
+            my $worked = False;
 
             # It can still be being created
             sub remove($created) { start { try await (await $created).delete } }
@@ -257,28 +272,37 @@ class Nats::Stream {
                 remove $_ with $created;
                 my $new  = $consumer = self.consumer:
                     |%config,
+                    |(:opt-start-time(Any) with $opt-start-seq),
                     |%(|(:deliver-policy<by_start_sequence>, :$opt-start-seq with $opt-start-seq)),
                     :deliver-subject($!nats.inbox), :ack-policy<none>, :1max-deliver, :1num-replicas,
                     :mem-storage, :flow-control, :$idle-heartbeat, :inactive-threshold($idle-heartbeat * 10);
                 $last-seen    = now;
                 $consumer-seq = 0;
 
-                whenever $created = $new.create.Promise { }
+                $created = $new.create.Promise;
                 whenever $new.supply: :heartbeats {
                     next unless $new === $consumer;
                     $last-seen = now;
+                    $worked    = True;
                     next if .status;
                     my %meta := .metadata;
                     if %meta<consumer-seq> == ++$consumer-seq {
                         $opt-start-seq = %meta<stream-seq> + 1;
                         .emit
                     } else { restart }
+                    # The server isn't ready again yet, the clock will try another one
+                    QUIT {
+                        when $worked && ($_ ~~ Nats::Error::Timeout | Nats::Error::NoResponders || (.?code // 0) == 503) { }
+                    }
                 }
             }
 
             restart;
             whenever Supply.interval: $idle-heartbeat, $idle-heartbeat {
-                restart if now - $last-seen > $idle-heartbeat * 2
+                given $!nats.status {
+                    when "closed"    { done }
+                    when "connected" { restart if now - $last-seen > $idle-heartbeat * 2 }
+                }
             }
             CLOSE remove $created
         }
@@ -391,10 +415,14 @@ class Nats::Consumer {
 
     # The messages, for as long as someone is listening. If it's a pull consumer :batch is how
     # many messages it asks for each time, and it also accepts the options of a pull request:
-    # :max-bytes, :group, :priority, :min-pending and :min-ack-pending
-    method supply(UInt :$batch = 100, Real :$expires = 30, Real :$idle-heartbeat = $expires / 3, |c --> Supply) {
+    # :max-bytes, :group, :priority, :min-pending and :min-ack-pending. By default they are 100
+    # messages for 30 seconds, or the limits of the consumer
+    method supply(UInt :$batch, Real :$expires, Real :$idle-heartbeat, |c --> Supply) {
         self!listen: {
-            .deliver-subject ?? $_!push: |c !! $_!pull: :$batch, :$expires, :$idle-heartbeat, :continuous, |c
+            my $seconds = $expires // (30 min .max-expires // 30);
+            .deliver-subject ?? $_!push: |c !! $_!pull:
+                :batch($batch // (100 min .max-batch // 100)), :expires($seconds),
+                :idle-heartbeat($idle-heartbeat // $seconds / 3), :continuous, |c
         }
     }
 
@@ -412,6 +440,7 @@ class Nats::Consumer {
         supply {
             my $sub = $!nats.subscribe: $!nats.inbox;
             my ($received, $last-seen, $id);
+            my $refused = 0;
 
             sub ask {
                 $received  = 0;
@@ -424,8 +453,15 @@ class Nats::Consumer {
 
             sub next-pull { $continuous ?? ask() !! done }
 
+            # While the server restarts, or when there are too many requests, it takes some time
+            sub try-again($error) {
+                die $error if !$continuous || ++$refused > 10;
+                whenever Promise.in: 1 { ask }
+            }
+
             whenever $sub.supply -> $msg {
                 $last-seen = now;
+                $refused   = 0 unless ($msg.status // 0) == 409 | 503;
                 given $msg.status {
                     when !*.defined {
                         $id = $_ with $msg.header: "Nats-Pin-Id";
@@ -435,14 +471,24 @@ class Nats::Consumer {
                     when 100       { }
                     when 404 | 408 { next-pull }
                     when 423       { $id = Nil; next-pull }
-                    when 409 && $msg.description.contains: / :i exceed | completed | leadership / { next-pull }
+                    when 503       { try-again $msg.error }
+                    when 409       {
+                        given $msg.description {
+                            when / :i completed | leadership /   { next-pull }
+                            when / :i shutdown | MaxWaiting /    { try-again $msg.error }
+                            # If not even one fits, asking again would be forever
+                            when / :i "size exceeds" /           { $continuous && !$received ?? die($msg.error) !! next-pull }
+                            default                              { die $msg.error }
+                        }
+                    }
                     default        { die $msg.error }
                 }
                 LAST done;
             }
             ask;
             if $continuous {
-                # Nobody has heard about the last pull, probably because of a reconnection
+                whenever $!nats.events { ask if .key eq "reconnected" }
+                # Nobody has heard about the last pull
                 whenever Supply.interval: $idle-heartbeat, $idle-heartbeat {
                     ask if now - $last-seen > $idle-heartbeat * 2
                 }

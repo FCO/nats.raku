@@ -156,4 +156,10 @@ sub msg-wire(Str $subject, UInt $sid, Str $payload --> Str) {
     check-mock $conn, *.called("print", with => :("HPUB hdr 38 43\r\nNATS/1.0\r\nContent-Type: text/plain\r\n\r\ncafé\r\n"));
 }
 
+for "MSG d 1 5 3"       => ("5",  Any, 3),  "MSG d 1 5abc 3"     => ("5abc", Any, 3),  "MSG d 1 3"     => (Any, Any, 3),
+    "HMSG d 1 5 12 20" => ("5", 12, 20), "HMSG d 1 5abc 12 20" => ("5abc", 12, 20), "HMSG d 1 12 20" => (Any, 12, 20) {
+    my $made = Nats::Grammar.parse(.key, :rule<line>, :actions(Nats::Actions.new)).?made // %();
+    is-deeply $made<reply-to hsize size>, .value, "the numbers of '{ .key }'";
+}
+
 done-testing;
