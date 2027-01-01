@@ -159,6 +159,11 @@ subtest "supply" => {
     await Promise.anyof: $quit, Promise.in: 5;
     isa-ok $quit.result, Nats::Error, "quits when the consumer is deleted" if $quit;
     ok $quit, "noticed";
+
+    my $before = await $stream.consumer("before").create;
+    await $stream.consumer("before").delete;
+    throws-like { react { whenever $before {}; whenever Promise.in: 5 { done } } }, Nats::Error::API,
+        "quits when it was deleted before", :404code;
 }
 
 subtest "limits of the consumer" => {

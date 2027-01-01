@@ -456,7 +456,13 @@ class Nats::Consumer {
             # While the server restarts, or when there are too many requests, it takes some time
             sub try-again($error) {
                 die $error if !$continuous || ++$refused > 10;
-                whenever Promise.in: 1 { ask }
+                whenever Promise.in: 1 {
+                    # When it's because the consumer doesn't exist anymore, this says so
+                    whenever $.info {
+                        ask;
+                        QUIT { when Nats::Error::Timeout | Nats::Error::NoResponders { try-again $_ } }
+                    }
+                }
             }
 
             whenever $sub.supply -> $msg {

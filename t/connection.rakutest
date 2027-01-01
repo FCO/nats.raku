@@ -57,6 +57,7 @@ subtest "headers that aren't UTF-8" => {
         .close
     }
     is-deeply @got>>.payload, ["hi", "after"], "payloads";
+    is @got.head.?header("Name"), "é", "it's read as latin-1";
     $nats.stop;
 }
 

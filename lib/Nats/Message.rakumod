@@ -19,7 +19,8 @@ submethod TWEAK(:$reply-to, UInt :$hsize) {
         self does Nats::JetStream::Ackable if .starts-with: '$JS.ACK.';
     }
     if $hsize {
-        self!parse-headers: decode $!data.subbuf: 0, $hsize;
+        # As on HTTP, what isn't UTF-8 is latin-1
+        self!parse-headers: .&{ (try .decode) // .decode: 'latin-1' } given $!data.subbuf: 0, $hsize;
         $!data .= subbuf: $hsize;
     } elsif $!payload.defined && $!payload.starts-with: 'NATS/1.0' {
         my ($head, $body) = $!payload.split: /\n\n/, 2;
@@ -41,9 +42,7 @@ method !parse-headers(Str $_) {
 }
 
 # Bytes that aren't valid UTF-8 don't get lost, but .data is the way to read a binary payload
-sub decode(Blob $_ --> Str) { (try .decode) // .decode: 'utf8-c8' }
-
-method payload { $!payload //= decode $!data }
+method payload { $!payload //= (try $!data.decode) // $!data.decode: 'utf8-c8' }
 method data    { $!data    //= $!payload.encode }
 
 method header(Str $name) { .head with %!headers{$name} }
