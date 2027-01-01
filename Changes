@@ -1,6 +1,8 @@
 Revision history for Nats
 
 {{$NEXT}}
+
+0.1.1  2027-01-01T16:39:48Z
     - The average of the stats of a service matches its processing time
     - Document how to use a service as a client
     - Headers that aren't UTF-8, or a route that dies, don't end the program anymore
