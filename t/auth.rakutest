@@ -1,0 +1,150 @@
+use Test;
+use lib 'lib', 't/lib';
+use Nats;
+use NatsServer;
+
+# Based on auth_test.go and nats_test.go, from nats.go, and jwt_tests and nkey_tests, from async-nats
+
+plan :skip-all("needs a nats-server") unless NatsServer.available;
+
+sub works(NatsServer $server, Str $name, |c) {
+    my $nats = Nats.new: :servers[$server.url], |c;
+    lives-ok { await $nats.start; await $nats.flush }, $name;
+    $nats.stop
+}
+
+sub fails(NatsServer $server, Str $name, |c) {
+    my $nats = Nats.new: :servers[$server.url], |c;
+    throws-like { await $nats.start }, Nats::Error, $name, :message(/:i authorization/);
+    is $nats.status, "closed", "closed";
+}
+
+subtest "user and password" => {
+    my $server = NatsServer.new(:config('authorization { user: "me", password: "secret" }')).start;
+    LEAVE .clean with $server;
+    works $server, "right ones", :user<me>, :password<secret>;
+    works $server, "from callables", :user{ "me" }, :password{ "secret" };
+    fails $server, "wrong password", :user<me>, :password<wrong>;
+    fails $server, "without a user";
+    my $nats = Nats.new: :servers["nats://me:secret@127.0.0.1:{ $server.port }"];
+    lives-ok { await $nats.start }, "in the URL";
+    $nats.stop;
+}
+
+subtest "token" => {
+    my $server = NatsServer.new(:config('authorization { token: "s3cr3t" }')).start;
+    LEAVE .clean with $server;
+    works $server, "right one", :token<s3cr3t>;
+    fails $server, "wrong one", :token<other>;
+    my $nats = Nats.new: :servers["nats://s3cr3t@127.0.0.1:{ $server.port }"];
+    lives-ok { await $nats.start }, "in the URL";
+    $nats.stop;
+
+    # A new token for each connection
+    my $calls = 0;
+    my $again = $server.client: :token({ $calls++; "s3cr3t" }), :reconnect-wait(.1);
+    $again.force-reconnect;
+    for ^30 { last if $again.stats<reconnects>; sleep .1 }
+    is $calls, 2, "the callable is called on every connection";
+    $again.stop;
+}
+
+subtest "nkey" => {
+    my $seed   = "SUAEJRMU6FCN3XPI2GYMI226VCM64NUP4ZGKEQBMRRFDWXPDWFXIQGM7XA";
+    my $public = "UBCMYD45XPGP64UK26OCYQUZGJIULZ3KTVBVEY2QHVXQS7VV47L7XCB2";
+    my $server = NatsServer.new(:config("authorization \{ users: [ \{ nkey: $public } ] }")).start;
+    LEAVE .clean with $server;
+    works $server, "right seed", :nkey($seed);
+    fails $server, "wrong seed", :nkey<SUAMK2FG4MI6UE3ACF3FK3OIQBCEIEZV7NSWFFEW63UXMRLFM2XLAXK4GY>;
+}
+
+subtest "permissions" => {
+    my $server = NatsServer.new(:config(q:to/CONFIG/)).start;
+        authorization { users: [ { user: "me", password: "x", permissions: { publish: "ok", subscribe: ["ok", "_INBOX.>"] } } ] }
+        CONFIG
+    LEAVE .clean with $server;
+    my $nats = $server.client: :user<me>, :password<x>;
+    my @errors;
+    $nats.events.tap: { @errors.push: .value.message if .key eq "error" }
+    $nats.publish: "forbidden";
+    $nats.subscribe: "forbidden";
+    await $nats.flush;
+    for ^20 { last if @errors == 2; sleep .1 }
+    like @errors[0], /:i permissions .* publish/,      "publish";
+    like @errors[1], /:i permissions .* subscription/, "subscribe";
+    is $nats.status, "connected", "still connected";
+    $nats.stop;
+}
+
+subtest "JWT" => {
+    my $nsc = $*PROGRAM.parent.add: "data/jwt";
+    my $server = NatsServer.new(:config($nsc.add("server.conf").slurp)).start;
+    LEAVE .clean with $server;
+    my $creds = $nsc.add: "user.creds";
+    works $server, "creds file", :$creds;
+    my ($jwt, $nkey) = $creds.lines.grep: /^ <[\w.-]> ** 50..* $/;
+    works $server, "JWT and seed", :$jwt, :$nkey;
+    works $server, "JWT from a callable", :jwt{ $jwt }, :$nkey;
+    fails $server, "without a JWT", :$nkey;
+}
+
+if (try require IO::Socket::Async::SSL) === Nil || !run(<openssl version>, :out, :err) {
+    skip "TLS needs IO::Socket::Async::SSL and openssl"
+} else { subtest "TLS" => {
+    my $dir = $*TMPDIR.add("nats-raku-tls-$*PID");
+    $dir.mkdir;
+    LEAVE run "rm", "-rf", $dir;
+    run |<openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 -addext subjectAltName=DNS:127.0.0.1>,
+        "-keyout", $dir.add("key.pem"), "-out", $dir.add("cert.pem"), :err;
+    my $tls = "tls \{ cert_file: '$dir/cert.pem', key_file: '$dir/key.pem' }";
+    my $ca-file = ~$dir.add: "cert.pem";
+    my $server = NatsServer.new(:config($tls)).start;
+    LEAVE .clean with $server;
+    my $url = "nats://127.0.0.1:{ $server.port }";
+
+    sub round-trip(Str $name, |c) {
+        my $nats = Nats.new: |c;
+        lives-ok {
+            await $nats.start;
+            $nats.subscribe("echo").supply.tap: { .reply: .data }
+            my $data = Buf.new: (^256).roll: 100_000;
+            is-deeply (await $nats.request: "echo", $data, :timeout(10)).data.list, $data.list, "$name: big binary payload";
+        }, $name;
+        $nats.stop
+    }
+    round-trip "the server requires it", :servers[$url], :tls-options{ :$ca-file };
+    round-trip "tls://", :servers["tls://127.0.0.1:{ $server.port }"], :tls-options{ :$ca-file };
+    throws-like { await Nats.new(:servers[$url]).start }, Nats::Error, "unknown certificate authority";
+
+    my $first = NatsServer.new(:config($tls.subst: "}", ", handshake_first: true }")).start;
+    round-trip "handshake first", :servers["nats://127.0.0.1:{ $first.port }"], :tls, :tls-first, :tls-options{ :$ca-file };
+    $first.clean;
+
+    my $mutual = NatsServer.new(:config($tls.subst: "}", ", ca_file: '$ca-file', verify: true }")).start;
+    my %files  = :$ca-file, :certificate-file($ca-file), :private-key-file($dir.add: "key.pem");
+    round-trip "client certificate", :servers["tls://127.0.0.1:{ $mutual.port }"], :tls-options(%files);
+    for "without a certificate" => %( :$ca-file ), "with the wrong key" => %( |%files, :private-key-file($ca-file) ) {
+        throws-like { await Nats.new(:servers["tls://127.0.0.1:{ $mutual.port }"], :tls-options(.value)).start }, Nats::Error, .key;
+    }
+    $mutual.clean;
+
+    my $plain = NatsServer.new.start;
+    throws-like { await Nats.new(:servers[$plain.url], :tls).start }, Nats::Error, "the server doesn't have it";
+    $plain.clean;
+} }
+
+subtest "WebSocket" => {
+    my $port   = NatsServer.new.port;
+    my $server = NatsServer.new(:config("websocket \{ port: $port, no_tls: true }")).start;
+    LEAVE .clean with $server;
+    my $nats = Nats.new: :servers["ws://127.0.0.1:$port"];
+    await $nats.start;
+    $nats.subscribe("echo").supply.tap: { .reply: .data }
+    for 0, 10, 125, 126, 65_535, 65_536, 200_000 -> $size {
+        is (await $nats.request: "echo", "x" x $size, :timeout(10)).data.bytes, $size, "$size bytes";
+    }
+    $nats.stop;
+    throws-like { await Nats.new(:servers["ws://127.0.0.1:{ $server.port }"]).start }, Nats::Error, "not a WebSocket";
+}
+
+done-testing;

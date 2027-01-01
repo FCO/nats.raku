@@ -1,0 +1,196 @@
+use Test;
+use lib 'lib', 't/lib';
+use Nats;
+use Nats::Client;
+use Nats::Error;
+use Nats::Subscriptions;
+use NatsServer;
+
+plan :skip-all("needs a nats-server") unless NatsServer.available;
+
+my $server = NatsServer.new.start;
+END .clean with $server;
+
+my $nats = $server.client;
+
+sub ask($subject, $payload = "", |c) { (await $nats.request: $subject, $payload, :2timeout, |c).payload }
+
+subtest "answers" => {
+    my $service = $nats.service: "answers", :version<1.0.0>;
+    $service.endpoint: "str",     { .payload.uc };
+    $service.endpoint: "blob",    { Blob.new: 1, 2 };
+    $service.endpoint: "json",    { %( :sum(.json.sum) ) };
+    $service.endpoint: "nothing", { Nil };
+    $service.endpoint: "low",     { .reply: "by hand"; 42 };
+    $service.endpoint: "promise", { start { "later" } };
+    $service.endpoint: "supply",  { Supply.from-list: 1, 2, 3 };
+    $service.endpoint: "other",   { "me" }, :subject<some.where>;
+    is ask("str", "bla"),            "BLA",        "Str";
+    is ask("blob"),                  "\x1\x2",     "Blob";
+    is ask("json", "[1,2,3]"),       '{"sum":6}',  "anything else is JSON";
+    is ask("nothing"),               "",           "nothing";
+    is ask("low"),                   "by hand",    "answering by hand";
+    is ask("promise"),               "later",      "Promise";
+    is ask("some.where"),            "me",         "another subject";
+    is-deeply $nats.request("supply", :3max-messages, :2timeout).list>>.json, (1, 2, 3), "Supply answers many times";
+    await $service.stop;
+    throws-like { ask "str" }, Nats::Error::NoResponders, "stopped";
+}
+
+subtest "start" => {
+    my $service = $nats.service: "starting", :!start;
+    $service.endpoint: "start", { "ok" };
+    throws-like { ask "start" }, Nats::Error::NoResponders, ":!start";
+    is await($service.start), $service, "start gives the service";
+    is ask("start"), "ok", "started";
+    await $service.start;
+    is $nats.services("starting", :timeout(.3)).list.elems, 1, "starting again does nothing";
+    await $service.stop;
+}
+
+subtest "routes" => {
+    my $service = $nats.service: "calc", :version<1.0.0>;
+    $service.endpoint: -> "sum", Int $a, Int $b { $a + $b };
+    $service.endpoint: -> "inc", Int $a  { $a + 1 };
+    $service.group("v2").group("math").endpoint: -> "sum", *@numbers { @numbers.sum }, :name<sum-all>;
+    is ask("sum.2.3"),            5, "typed arguments";
+    is ask("inc.2"),              3, "another endpoint";
+    is ask("v2.math.sum.1.2.3"),  6, "groups";
+    throws-like { ask "sum.a.b" }, Nats::Error::Service, :400code, "wrong type";
+    is-deeply $service.endpoints.map(*.name).List, <sum inc sum-all>,                     "names";
+    is-deeply $service.endpoints.map(*.subject).List, <sum.*.* inc.* v2.math.sum.\>>,      "subjects";
+    await $service.stop;
+}
+
+subtest "errors" => {
+    my $service = $nats.service: "errors", :version<1.0.0>;
+    $service.endpoint: "die",    { die "oh\nno" };
+    $service.endpoint: "code",   { die Nats::Error::Service.new: :404code, :message("not here") };
+    $service.endpoint: "fail",   { sub { fail "failed" }() };
+    $service.endpoint: "broken", { start { die "broken" } };
+    $service.endpoint: "hand",   { .reply-error: "by hand", :418code };
+    throws-like { ask "die" },    Nats::Error::Service, :500code, :message("oh no"),    "die";
+    throws-like { ask "code" },   Nats::Error::Service, :404code, :message("not here"), "with a code";
+    throws-like { ask "fail" },   Nats::Error::Service, :500code, :message("failed"),   "fail";
+    throws-like { ask "broken" }, Nats::Error::Service, :500code, :message("broken"),   "broken Promise";
+    throws-like { ask "hand" },   Nats::Error::Service, :418code, :message("by hand"),  "by hand";
+    throws-like { ask "die" },    Nats::Error::Service, "it's still alive";
+    given $service.stats<endpoints>.head {
+        is .<num_requests>, 2,           "requests";
+        is .<num_errors>,   2,           "errors";
+        like .<last_error>, /^ "500:oh"/, "last error";
+    }
+    await $service.stop;
+}
+
+subtest "monitoring" => {
+    my @services = (^3).map: {
+        my $service = $nats.service: "monitored", :version<1.2.3>, :description<bla>, :metadata{ :a<b> };
+        $service.endpoint: "slow", { sleep .05; "ok" }, :metadata{ :c<d> };
+        $service
+    }
+    ask "slow" for ^6;
+
+    for "PING", "INFO", "STATS" -> $verb {
+        my @all = $nats.services("monitored", :$verb, :timeout(.5)).list;
+        is @all.elems, 3, "$verb: everyone answers";
+        is-deeply @all>>.<type>.unique, ("io.nats.micro.v1.{ $verb.lc }_response",), "$verb: type";
+        is-deeply @all>>.<id>.sort, @services>>.id.sort, "$verb: ids";
+        given $nats.services("monitored", @services.head.id, :$verb, :timeout(.5)).list {
+            is .elems, 1, "$verb: only one id";
+            is-deeply .head<name version metadata>, ("monitored", "1.2.3", { :a<b> }), "$verb: identity";
+        }
+        is $nats.services(:$verb, :timeout(.5)).list.elems, 3, "$verb: without a name";
+    }
+
+    my %info = $nats.services("monitored", :verb<INFO>, :timeout(.5)).list.head;
+    is %info<description>, "bla", "description";
+    is-deeply %info<endpoints>, [{ :name<slow>, :subject<slow>, :queue_group<q>, :metadata{ :c<d> } },], "endpoints";
+
+    my @stats = $nats.services("monitored", :verb<STATS>, :timeout(.5)).list.map: *<endpoints>.head;
+    is @stats>>.<num_requests>.sum, 6, "each request goes to only one of them";
+    for @stats.grep: *<num_requests> {
+        ok .<processing_time> >= 5e7 * .<num_requests>, "processing time in nanoseconds";
+        is .<average_processing_time>, .<processing_time> div .<num_requests>, "average";
+    }
+
+    @services>>.reset;
+    is @services>>.stats.map(*<endpoints>.head<num_requests>).sum, 0, "reset";
+    await @services>>.stop;
+    throws-like { await $nats.services: "monitored", :timeout(.5) }, Nats::Error::NoResponders, "stopped";
+}
+
+subtest "queues" => {
+    sub answers(|c) {
+        my @services = (^2).map: {
+            my $service = $nats.service: "queues", |c;
+            $service.endpoint: "q", { "ok" };
+            $service
+        }
+        LEAVE await @services>>.stop;
+        $nats.request("q", :timeout(.3), :0max-messages).list.elems
+    }
+    is answers(),           1, "only one of them answers";
+    is answers(:!queue),    2, "without a queue all of them do";
+    is answers(:queue<a>),  1, "another queue";
+
+    my $service = $nats.service: "queues", :queue<a>;
+    given $service.group: "b", :queue<b> {
+        .endpoint: "x", { ; };
+        .endpoint: "x", { ; }, :queue<c>;
+        .group("z").endpoint: "x", { ; };
+    }
+    $service.endpoint: "x", { ; };
+    is-deeply $service.endpoints.map(*.queue).List, <b c b a>, "the closest one wins";
+}
+
+subtest "react" => {
+    my $service = $nats.service: "reactive";
+    react {
+        whenever $service.endpoint: "echo" { .reply: .payload.flip }
+        whenever $nats.request: "echo", "hi", :2timeout { is .payload, "ih", "answered by a whenever"; done }
+    }
+    is $service.stats<endpoints>.head<num_requests>, 1, "it's counted";
+    await $service.stop;
+}
+
+subtest "stop waits for what is running" => {
+    my $service = $nats.service: "stopping";
+    $service.endpoint: "slow", { sleep .3; "done" };
+    my $answer = start { ask "slow" }
+    sleep .1;
+    await $service.stop;
+    is $answer.&{ await $_ }, "done", "answered";
+}
+
+subtest "validation" => {
+    dies-ok { $nats.service: $_ },                 "name: '$_'"    for "", "a b", "a.b", "é";
+    dies-ok { $nats.service: "a", :version($_) },  "version: '$_'" for "", "1", "1.0", "1.0.0.0", "01.0.0", "a";
+    lives-ok { $nats.service: "a", :version($_) }, "version: '$_'" for "1.0.0", "1.0.0-rc.1+build", v1.0.0;
+    dies-ok { $nats.service("a").endpoint: "a b", { ; } },              "endpoint";
+}
+
+subtest "service inside of subscriptions" => {
+    my $client = Nats::Client.new: :servers[$server.url], subscriptions => subscriptions {
+        service "calc", :version<1.0.0>, {
+            endpoint -> "sum", Int $a, Int $b { $a + $b }
+            endpoint -> "by-hand", Int $a { message.reply-json: $a × 2 }
+            endpoint "total", { .json.sum }
+            group "v2", {
+                endpoint -> "sum", *@numbers { @numbers.sum }
+            }
+        }
+        subscribe -> "other", Int $id { message.reply: "other $id" }
+    }
+    $client.start;
+    is ask("sum.40.2"),          42,        "endpoint";
+    is ask("by-hand.21"),        42,        "message works";
+    is ask("total", "[40,2]"),   42,        "without a route";
+    is ask("v2.sum.40.1.1"),     42,        "group";
+    is ask("other.1"),           "other 1", "subscribe still works";
+    is $nats.services("calc", :timeout(.5)).list.head<version>, "1.0.0", "it's possible to find it";
+    $client.stop;
+}
+
+$nats.stop;
+done-testing;

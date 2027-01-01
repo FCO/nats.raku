@@ -1,0 +1,158 @@
+use Test;
+use lib 'lib', 't/lib';
+use Nats;
+use NatsServer;
+
+# Based on js_test.go and jetstream/test/*, from nats.go, and jetstream_tests, from async-nats
+
+plan :skip-all("needs a nats-server") unless NatsServer.available;
+
+my $server = NatsServer.new(:jetstream).start;
+END .clean with $server;
+my $nats = $server.client;
+
+sub eventually(&check, Str $name) {
+    for ^50 { last if check; sleep .1 }
+    ok check(), $name
+}
+
+sub stream(Str $name, UInt :$messages = 0, |c) {
+    my $stream = await $nats.stream($name, "$name.>", :storage<memory>, |c).create;
+    await (^$messages).map: { $nats.publish: "$name.$_", "msg $_", :ack }
+    $stream
+}
+
+subtest "streams" => {
+    my $stream = await $nats.stream("ST", "st.>", :description<test>, :max-age(60), :duplicate-window(10), :metadata{ :a<b> }).create;
+    isa-ok $stream, Nats::Stream, "create emits the stream";
+    my %config = (await $stream.info).json<config>;
+    is %config<max_age>, 60_000_000_000, "seconds become nanoseconds";
+    is %config<metadata><a>, "b", "metadata";
+    is-deeply %config<subjects>, ["st.>"], "subjects";
+
+    await $nats.stream("ST", "st.>", "other", :max-age(60), :duplicate-window(10)).update;
+    is (await $stream.info).json<config><subjects>.elems, 2, "update";
+    throws-like { await $nats.stream("ST2", "st.>").create }, Nats::Error::API, "overlapping subjects", :code(400);
+    throws-like { await $nats.stream("NOPE").info }, Nats::Error::API, "not found", :code(404), :err-code(10059);
+
+    $nats.publish: "st.$_", "x" for ^5;
+    await $nats.flush;
+    is (await $stream.info: :subjects-filter<st.*>).json<state><subjects>.elems, 5, "subjects-filter";
+    is-deeply $nats.stream-names.list, ("ST",), "stream-names";
+    is $nats.stream-names(:subject<nope>).list.elems, 0, "stream-names by subject";
+    is $nats.streams.list.head.max-age, 60, "streams";
+    ok (await $nats.account-info).json<streams> == 1, "account-info";
+
+    await $stream.purge: :filter<st.0>;
+    is (await $stream.info).json<state><messages>, 4, "purge with a filter";
+    await $stream.purge: :1keep;
+    is (await $stream.info).json<state><messages>, 1, "purge with keep";
+    await $stream.purge;
+    is (await $stream.info).json<state><messages>, 0, "purge";
+    await $stream.delete;
+    is $nats.stream-names.list.elems, 0, "delete";
+
+    react {
+        whenever $nats.stream("REACT", "react").create -> $stream {
+            whenever $nats.publish: "react", "hi", :ack { is .json<seq>, 1, "everything works in a react"; done }
+        }
+        whenever Promise.in: 5 { flunk "timeout"; done }
+    }
+    my $quit;
+    react {
+        whenever $nats.stream("NOPE").info { QUIT { default { $quit = $_ } } }
+    }
+    isa-ok $quit, Nats::Error::API, "and the errors can be handled by QUIT";
+}
+
+subtest "publish" => {
+    my $stream = stream "PUB", :allow-msg-ttl, :allow-rollup-hdrs;
+    is (await $nats.publish: "PUB.a", "x", :ack).json<seq>, 1, "ack";
+    is (await $nats.publish: "PUB.a", "x", :ack, :msg-id<1>).json<seq>, 2, "msg-id";
+    ok (await $nats.publish: "PUB.a", "x", :ack, :msg-id<1>).json<duplicate>, "duplicated";
+    is (await $nats.publish: "PUB.a", "x", :ack, :headers{ :A<b> }).json<seq>, 3, "with headers";
+    is (await $stream.msg: 3).header("A"), "b", "the headers are stored";
+    lives-ok { await $nats.publish: "PUB.a", "x", :ack, :3expected-last-seq, :expected-stream<PUB>, :3expected-last-subject-seq }, "right expectations";
+    throws-like { await $nats.publish: "PUB.a", "x", :ack, :1expected-last-seq         }, Nats::Error::API, "expected-last-seq";
+    throws-like { await $nats.publish: "PUB.a", "x", :ack, :1expected-last-subject-seq }, Nats::Error::API, "expected-last-subject-seq";
+    throws-like { await $nats.publish: "PUB.a", "x", :ack, :expected-stream<OTHER>     }, Nats::Error::API, "expected-stream";
+    throws-like { await $nats.publish: "PUB.a", "x", :ack, :expected-last-msg-id<9>    }, Nats::Error::API, "expected-last-msg-id";
+    throws-like { await $nats.publish: "no.stream", "x", :ack }, Nats::Error::NoResponders, "no stream";
+
+    await $nats.publish: "PUB.ttl", "x", :ack, :1ttl;
+    lives-ok { await $stream.msg: :last<PUB.ttl> }, "before the ttl";
+    eventually { !(try await $stream.msg: :last<PUB.ttl>) }, "after the ttl";
+    await $nats.publish: "PUB.a", "rolled", :ack, :rollup<all>;
+    is (await $stream.info).json<state><messages>, 1, "rollup";
+    is (await (^50).map: { $nats.publish: "PUB.many", $_, :ack }).elems, 50, "many at the same time";
+}
+
+subtest "atomic batch" => {
+    my $stream = stream "BATCH", :allow-atomic;
+    my $ack = await $nats.publish-batch: "BATCH.a" => "1", \("BATCH.b", "2", :headers{ :A<b> }), "BATCH.c" => "3";
+    is $ack.json<count>, 3, "count";
+    is (await $stream.info).json<state><messages>, 3, "stored";
+    is (await $stream.msg: 2).header("A"), "b", "headers";
+    throws-like { await $nats.publish-batch: "BATCH.a" => "4", \("BATCH.b", "5", :99expected-last-subject-seq) }, Nats::Error::API, "error";
+    is (await $stream.info).json<state><messages>, 3, "all or nothing";
+}
+
+subtest "counters and schedules" => {
+    my $stream = stream "COUNT", :allow-msg-counter, :allow-direct;
+    is (await $nats.publish: "COUNT.a", :ack, :incr<+5>).json<val>, "5", "counter";
+    is (await $nats.publish: "COUNT.a", :ack, :incr<-2>).json<val>, "3", "decrement";
+
+    my $schedules = await $nats.stream("SCHED", "sched.>", "target", :storage<memory>, :allow-msg-schedules, :allow-msg-ttl).create;
+    my $in-a-second = DateTime.now.utc.later(:1second).truncated-to("second");
+    await $nats.publish: "sched.one", "later", :ack, :schedule("\@at $in-a-second"), :schedule-target<target>;
+    eventually { try (await $schedules.msg: :last<target>).payload eq "later" }, "scheduled message";
+}
+
+subtest "stored messages" => {
+    for :allow-direct, :!allow-direct -> $direct {
+        my $name   = "MSG{ +$direct.value }";
+        my $stream = stream $name, :3messages, |$direct;
+        await $nats.publish: "$name.bin", Buf.new(0, 255, 10), :ack, :headers{ :A<b> };
+        is (await $stream.msg: 1).payload, "msg 0", "{ $direct.raku }: by sequence";
+        my $last = await $stream.msg: :last("$name.bin");
+        is-deeply $last.data.list, (0, 255, 10), "last, binary";
+        is $last.header("A"), "b", "headers";
+        is $last.header("Nats-Sequence"), "4", "sequence";
+        is $last.header("Nats-Subject"), "$name.bin", "subject";
+        is (await $stream.msg: :next("$name.*"), :2from).payload, "msg 1", "next";
+        throws-like { await $stream.msg: 99 }, Nats::Error::API, "not found", :code(404);
+        await $stream.delete-msg: 1;
+        throws-like { await $stream.msg: 1 }, Nats::Error::API, "deleted", :code(404);
+        await $stream.delete-msg: 2, :erase;
+        is (await $stream.info).json<state><messages>, 2, "erased";
+    }
+    my $stream = $nats.stream: "MSG1", :allow-direct;
+    is $stream.msgs(:10batch).list.elems, 2, "msgs with a batch";
+    is $stream.msgs("MSG1.2", "MSG1.bin").list.elems, 2, "msgs with the last of each subject";
+    is $stream.stored.list.elems, 2, "stored";
+    is $stream.stored(:filter-subject<nope>).list.elems, 0, "nothing stored";
+}
+
+subtest "mirror, sources, republish and domain" => {
+    my $origin = stream "ORIG", :5messages;
+    my $mirror = await $nats.stream("MIR", :storage<memory>, :mirror{ :name<ORIG> }).create;
+    my $sourced = await $nats.stream("SRC", :storage<memory>, :sources[{ :name<ORIG>, :filter_subject<ORIG.1> },]).create;
+    eventually { (await $mirror.info).json<state><messages> == 5 }, "mirror";
+    eventually { (await $sourced.info).json<state><messages> == 1 }, "sources";
+
+    await $nats.stream("REP", "rep.>", :storage<memory>, :republish{ :src<rep.*>, :dest<copy.{{wildcard(1)}}> }).create;
+    my @got;
+    $nats.subscribe("copy.>").supply.tap: { @got.push: $_ }
+    await $nats.publish: "rep.a", "x", :ack;
+    eventually { @got == 1 }, "republish";
+    is @got.head.subject, "copy.a", "subject";
+
+    my $hub = NatsServer.new(:jetstream, :config("jetstream: \{ domain: hub }")).start;
+    my $client = $hub.client: :js-domain<hub>;
+    lives-ok { await $client.stream("D", "d").create; await $client.publish: "d", "x", :ack }, "domain";
+    $client.stop;
+    $hub.clean;
+}
+
+$nats.stop;
+done-testing;

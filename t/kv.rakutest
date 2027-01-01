@@ -1,0 +1,342 @@
+use Test;
+use lib 'lib', 't/lib';
+use Nats;
+use NatsServer;
+
+# Based on kv_test.go, from nats.go, and kv_tests, from async-nats
+
+plan :skip-all("needs a nats-server") unless NatsServer.available;
+
+my $server = NatsServer.new(:jetstream).start;
+END .clean with $server;
+my $nats = $server.client;
+
+sub eventually(&check, Str $name) {
+    for ^50 { last if check; sleep .1 }
+    ok check(), $name
+}
+
+subtest "basics" => {
+    my $kv = await $nats.kv("basic", :5history).create;
+    isa-ok $kv, Nats::KV, "create emits the bucket";
+    is $kv.put("name", "derek"), 1, "put returns the revision";
+    given $kv.get: "name" {
+        is .value,     "derek", "value";
+        is .revision,  1,       "revision";
+        is .key,       "name",  "key";
+        is .bucket,    "basic", "bucket";
+        is .operation, "PUT",   "operation";
+        ok abs(.created.Instant - now) < 10, "created";
+    }
+    nok $kv.get("other").defined, "key that doesn't exist";
+    $kv.delete: "name";
+    nok $kv.get("name").defined, "deleted";
+    is $kv.put("name", "ivan", :new), 3, "new over a deleted one";
+    throws-like { $kv.put: "name", "x", :new }, Nats::Error::API, "it already exists";
+    is $kv.put("name", "rip", :3revision), 4, "right revision";
+    throws-like { $kv.put:    "name", "x", :3revision }, Nats::Error::API, "put with an old revision";
+    throws-like { $kv.delete: "name",      :3revision }, Nats::Error::API, "delete with an old revision";
+    is $kv.put("age", "22", :new), 5, "new key";
+    is $kv.get("name", :3revision).value, "ivan", "old revision";
+    nok $kv.get("age", :3revision).defined, "revision of another key";
+    is-deeply $kv.get("name", :1revision).value, "derek", "the first one";
+    $kv.put: "bin", Buf.new(0, 255);
+    is-deeply $kv.get("bin").data.list, (0, 255), "binary";
+    $kv.put: "json", '{"a": 1}';
+    is $kv.get("json").json<a>, 1, "json";
+    throws-like { $kv.put: $_, "x" }, Nats::Error, "invalid key: '$_'" for "", ".a", "a.", "a b", "a*", ">";
+    throws-like { $nats.kv: $_ },     Nats::Error, "invalid bucket: '$_'" for "", "a.b", "a b";
+    is $nats.kv("basic").get("age").value, "22", "without create";
+    await $kv.destroy;
+    throws-like { await $kv.info }, Nats::Error::API, "destroy";
+}
+
+subtest "as a hash" => {
+    my $kv = await $nats.kv("hash").create;
+    $kv<a> = "1";
+    is $kv<a>, "1", "get";
+    nok $kv<b>.defined, "doesn't exist";
+    ok $kv<a>:exists,  ":exists";
+    nok $kv<b>:exists, ":!exists";
+    $kv<b.c> = "2";
+    is-deeply $kv<a b.c>, ("1", "2"), "slice";
+    is $kv<a>:delete, "1", ":delete";
+    nok $kv<a>:exists, "deleted";
+    is-deeply $kv.keys.List, ("b.c",), "keys";
+}
+
+subtest "history" => {
+    my $kv = await $nats.kv("history", :10history).create;
+    $kv.put: "age", $_ for ^50;
+    $kv.put: "other", "x";
+    my @entries = $kv.entries: "age";
+    is-deeply @entries>>.value, [(40..^50)>>.Str], "the last ones";
+    is-deeply @entries>>.revision, [41..50], "revisions";
+    $kv.delete: "age";
+    is $kv.entries("age").tail.operation, "DEL", "delete keeps the history";
+    $kv.purge: "age";
+    is-deeply $kv.entries("age")>>.operation, ("PURGE",), "purge doesn't";
+    is $kv.entries("nope").elems, 0, "key that doesn't exist";
+    throws-like { $nats.kv: "x", :65history }, Nats::Error, "history has a limit";
+}
+
+subtest "as a hash" => {
+    my %kv := await $nats.kv("as-hash").create;
+    isa-ok %kv, Nats::KV, "create gives the bucket";
+    is-deeply %kv.pairs.List, (), "empty";
+    %kv<a b> = 1, 2;
+    %kv<c>   = 3;
+    %kv<c>:delete;
+    is-deeply %kv.pairs.sort.List,  (:a("1"), :b("2")),   "pairs";
+    is-deeply %kv.kv.List,          <a 1 b 2>».Str,   "kv";
+    is-deeply %kv.values.sort.List, <1 2>».Str,       "values";
+    is-deeply %kv.elems,            2,                "elems";
+    is-deeply %(%kv),               { :a("1"), :b("2") }, "Hash";
+    my @seen;
+    @seen.push: "{ .key }={ .value }" for %kv;
+    is-deeply @seen.sort.List, <a=1 b=2>, "for";
+    my @changes;
+    react whenever %kv { @changes.push: .key; done if @changes == 3 }
+    is-deeply @changes.sort.List, <a b c>, "whenever still gives the changes";
+}
+
+subtest "adverbs" => {
+    # With a history no key expires before the :limit-marker-ttl
+    my $kv = await $nats.kv("adverbs", :5history, :1limit-marker-ttl).create;
+    $kv<color>:new = "blue";
+    is $kv<color>, "blue", ":new";
+    throws-like { $kv<color>:new = "red" }, Nats::Error::API, ":new when it already exists";
+    $kv<color>:1revision = "red";
+    is $kv<color>, "red", "assigning with :revision";
+    throws-like { $kv<color>:1revision = "green" }, Nats::Error::API, "with an old :revision";
+    is $kv<color>:1revision, "blue", "reading a :revision";
+    my $old = $kv<color>:1revision;
+    is-deeply $old, "blue", "in a variable";
+    is-deeply $kv<color other>, ("red", Nil), "slice without adverbs";
+    is-deeply $kv<color other>:1revision, ("blue", Nil), "slice";
+    ok $kv<color>:exists:1revision, ":exists with :revision";
+    ok $kv<other>:!exists, ":!exists";
+    is-deeply $kv<color>:p, (:color("red")), "the adverbs of Raku are still there";
+
+    throws-like { $kv<color>:delete:1revision }, Nats::Error::API, ":delete with an old :revision";
+    is $kv<color>:delete:2revision, "red", ":delete gives the value";
+    is $kv.entries("color").elems, 3, "and keeps the history";
+    $kv<color>:delete:purge;
+    is $kv.entries("color").elems, 1, ":purge doesn't";
+
+    $kv<short>:1ttl = "x";
+    is $kv<short>, "x", ":ttl";
+    eventually { !$kv<short>.defined }, "expired";
+    throws-like { $kv<color>:revison(3) = "x" }, Nats::Error, "typo", :message(/revison/);
+    nok $kv<color>.defined, "nothing was stored";
+
+    my $reads = 0;
+    my $counter = $kv but role { method get(|) { $reads++; nextsame } };
+    ok $counter<color>.defined.not, "a deleted key";
+    is $reads, 1, "each use only reads it once";
+
+    my %kv := $kv;
+    %kv<a>:new = "1";
+    is %kv<a>, "1", "with %";
+    is %kv{"a"}:3revision, Nil, "a revision of another key";
+    %kv<x y>:new = 1, 2;
+    is-deeply %kv<x y>, ("1", "2"), "assigning to a slice";
+    is-deeply %kv<x y>:p.sort.List, (:x("1"), :y("2")), "slice with :p";
+    is-deeply %kv<x y>:exists.List, (True, True), "slice with :exists";
+    is-deeply %kv<x y>:delete.List, ("1", "2"), "slice with :delete";
+    %kv<count>  = 1;
+    %kv<count> += 2;
+    is %kv<count>, 3, "+=";
+    my %plain = :a<b>;
+    is %plain<a>:delete, "b", "a normal hash";
+    throws-like { %plain<a>:new }, Exception, "without the adverbs";
+}
+
+subtest "keys" => {
+    my $kv = await $nats.kv("keys").create;
+    is $kv.keys.elems, 0, "empty";
+    $kv.put: $_, "x" for <a.1 a.2 b.1 c>;
+    $kv.put: "c", "y";
+    $kv.delete: "b.1";
+    is-deeply $kv.keys.sort.List, <a.1 a.2 c>, "all";
+    is-deeply $kv.keys("a.*").sort.List, <a.1 a.2>, "filtered";
+    is-deeply $kv.keys("a.1", "c").sort.List, <a.1 c>, "many filters";
+    $kv.purge-deletes: :0keep;
+    is $kv.entries("b.1").elems, 0, "purge-deletes";
+}
+
+subtest "watch" => {
+    my $kv = await $nats.kv("watch", :5history).create;
+    $kv.put: "a", "0";
+    $kv.put: "a", "1";
+    $kv.put: "b", "2";
+    my (@all, @a, @history, @new, @values, @meta);
+    my @taps =
+        $kv.supply.tap({ @all.push: $_ }),
+        $kv.supply("a").tap({ @a.push: $_ }),
+        $kv.supply(:history).tap({ @history.push: $_ }),
+        $kv.supply(:updates-only).tap({ @new.push: $_ }),
+        $kv.supply(:ignore-deletes).tap({ @values.push: $_ }),
+        $kv.supply(:meta-only).tap({ @meta.push: $_ });
+    eventually { @all & @values & @meta == 2 && @history == 3 && @a == 1 }, "what already existed";
+    is @all.tail.pending, 0, "the last one has nothing pending";
+    eventually { $kv.stream.consumers.list == 6 }, "everybody is watching";
+    $kv.put: "a", "3";
+    $kv.delete: "b";
+    eventually { @all == 4 && @new == 2 && @values == 3 }, "changes";
+    is-deeply @all>>.key, [<a b a b>], "keys";
+    is-deeply @all>>.operation, [<PUT PUT PUT DEL>], "operations";
+    is-deeply @a>>.value, ["1", "3"], "only one key";
+    is @meta.head.value, "", "meta-only";
+    .close for @taps;
+
+    react {
+        whenever $kv { is .key, "a", "whenever bucket"; done }
+        whenever Promise.in: 5 { flunk "whenever"; done }
+    }
+}
+
+subtest "ttl" => {
+    my $kv = await $nats.kv("ttl", :1ttl).create;
+    $kv<a> = "1";
+    is $kv<a>, "1", "before";
+    eventually { !$kv<a>.defined }, "after";
+
+    my $marked = await $nats.kv("marked", :5limit-marker-ttl).create;
+    my @seen;
+    my $tap = $marked.supply.tap: { @seen.push: $_ }
+    $marked.put: "a", "x", :1ttl;
+    eventually { @seen == 2 }, "ttl of a key";
+    is @seen.tail.operation, "PURGE", "marker";
+    lives-ok { $marked.purge: "a", :1ttl }, "purge with a ttl";
+    $tap.close;
+}
+
+subtest "configuration" => {
+    my $kv = await $nats.kv("config", :description<d>, :100max-value-size, :compression, :storage<memory>, :metadata{ :a<b> }).create;
+    my %config = (await $kv.info).json<config>;
+    is %config<max_msg_size>, 100, "max-value-size";
+    is %config<compression>, "s2", "compression";
+    is %config<storage>, "memory", "storage";
+    ok %config<deny_delete> && %config<allow_direct> && %config<allow_rollup_hdrs>, "like the other clients do";
+    throws-like { $kv.put: "a", "x" x 200 }, Nats::Error::API, "too big";
+    await $nats.kv("config", :description<other>, :storage<memory>).update;
+    is (await $kv.info).json<config><description>, "other", "update";
+}
+
+subtest "mirror and sources" => {
+    my $origin = await $nats.kv("origin").create;
+    $origin<a> = "1";
+    my $mirror = await $nats.kv("mirror", :mirror{ :name<origin> }).create;
+    eventually { $mirror<a> ~~ "1" }, "mirror";
+    $mirror<b> = "2";
+    is $origin<b>, "2", "writes go to the origin";
+    my $all = await $nats.kv("all", :sources["origin"]).create;
+    eventually { $all<a> ~~ "1" }, "sources";
+    is-deeply $all.keys.sort.List, <a b>, "with the keys in this bucket";
+}
+
+subtest "is Nats::KV[...]" => {
+    my $*NATS = $nats;
+    my %kv is Nats::KV["typed", :5history];
+    isa-ok %kv, Nats::KV, "it's a bucket";
+    throws-like { %kv<a> = "1" }, Nats::Error, "it isn't created by itself";
+    await %kv.create;
+    is (await %kv.info).json<config><max_msgs_per_subject>, 5, "with its options";
+    %kv<a> = "1";
+    is %kv<a>, "1", "value";
+    is %kv.elems, 1, "elems";
+    is-deeply %kv.pairs.List, (a => "1",), "pairs";
+    is-deeply $nats.kv("typed")<a>, "1", "the same bucket as .kv";
+    %kv<a>:delete;
+    nok %kv<a>:exists, "delete";
+
+    my $name = "typed";
+    my %other := Nats::KV[$name].new;
+    %other<b> = "2";
+    is %kv<b>, "2", "with the name on a variable";
+
+    sub value { my %kv is Nats::KV["typed"]; %kv<b> }
+    is value, "2", "inside of a sub";
+    {
+        my $*NATS = my $second = $server.client;
+        is value, "2", "each call uses its own \$*NATS";
+        $second.stop;
+    }
+    is value, "2", "and not the one of the previous call";
+}
+
+my %with-nats is Nats::KV["typed", :$nats];
+subtest 'Nats::KV[..., :$nats]' => {
+    my $name = "typed";
+    is Nats::KV[$name, :$nats, :sources["origin"]].new.sources.List, ("origin",), "options with arrays";
+    is Nats::KV[$name, :$nats].new<b>, "2", "on the brackets";
+    is Nats::KV[$name].new(:$nats)<b>, "2", "on .new";
+    {
+        my $*NATS = "it isn't used";
+        is Nats::KV[$name, :$nats].new<b>, "2", "it comes before \$*NATS";
+    }
+    if $*RAKU.compiler.version before v2026 { skip "older Rakudos can't see the variable after an is" }
+    else                                    { is %with-nats<b>, "2", "after an is" }
+}
+
+subtest "the type has the name and the connection" => {
+    my $second = $server.client;
+    my $name   = "typed";
+    my $kv     = $nats.kv: $name;
+    my $other  = $second.kv: $name;
+
+    isa-ok $kv, Nats::KV[$name, :$nats], ".kv gives it";
+    isa-ok $kv, Nats::KV, "it's still a Nats::KV";
+    is $kv.^name, "Nats::KV[typed]", "name";
+    ok $kv.WHAT =:= $nats.kv($name, :5history).WHAT, "the same type every time";
+    ok Nats::KV[$name, :$nats].new.WHAT =:= $kv.WHAT, "from the brackets too";
+    ok Nats::KV.new(:$nats, :bucket($name)).WHAT =:= $kv.WHAT, "and from .new";
+    nok $kv.WHAT =:= $other.WHAT, "with another connection it's another type";
+    nok $kv.WHAT =:= $nats.kv("other").WHAT, "with another name too";
+
+    ok  $kv ~~ $nats.kv($name),             "same bucket";
+    nok $kv ~~ $other,                      "same name, another connection";
+    nok $kv ~~ $nats.kv("other"),           "same connection, another name";
+    nok $kv ~~ $nats.object-store($name),   "it isn't an object store";
+    ok  $kv ~~ Nats::KV["typed", :$nats],   "with the type";
+    nok $other ~~ Nats::KV[$name, :$nats],  "with the type of another connection";
+    nok $kv ~~ Nats::KV["other"],           "with another name";
+    ok  $_ ~~ Nats::KV["typed"], "without \$*NATS any connection is ok" for $kv, $other;
+    ok  Nats::KV[$name, :$nats, :5history].new ~~ Nats::KV[$name, :$nats], "the other options don't matter";
+    {
+        my $*NATS = $nats;
+        ok  Nats::KV[$name].new.WHAT =:= $kv.WHAT, "without :nats it's the one from \$*NATS";
+        my %kv is Nats::KV["typed"];
+        ok  %kv    ~~ $kv,               "after an is";
+        nok %kv    ~~ $other,            "after an is, another connection";
+        ok  $kv    ~~ Nats::KV["typed"], "the connection of \$*NATS";
+        nok $other ~~ Nats::KV["typed"], "it isn't the connection of \$*NATS";
+    }
+    {
+        my $*NATS = $nats;
+        # Recent Rakudos create the variables when they enter the block
+        {
+            my %kv     is Nats::KV["typed"];
+            my %unused is Nats::KV["typed"];
+            my %bound  := Nats::KV["typed"].new;
+            ok  %kv ~~ $*NATS.kv("typed"), "the connection when it was created";
+            $*NATS = $second;
+            nok %kv ~~ $second.kv("typed"), "it's kept when \$*NATS changes";
+            ok  $_ ~~ $kv && $_ !~~ $other, "even if it wasn't used before" for $(%unused), $(%bound);
+            ok  %kv.nats === $nats, "and it's the one that is used";
+        }
+    }
+    sub value($kv where Nats::KV["typed"]) { $kv<b> }
+    is value($_), "2", "on a signature" for $kv, $other;
+    dies-ok { value $nats.kv: "other" }, "on a signature, another name";
+    $second.stop;
+}
+
+subtest "without a connection" => {
+    my %kv is Nats::KV["typed"];
+    throws-like { %kv.get: "a" }, Nats::Error, :message(/ '$*NATS' /);
+}
+
+$nats.stop;
+done-testing;

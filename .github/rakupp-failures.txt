@@ -1,0 +1,6 @@
+auth sometimes one of the tests fails
+jetstream-consumers await on .head never ends: https://github.com/ash/rakupp/issues/412
+kv assigning with an adverb doesn't call the operator, and `is` with a parameterized type
+object-store assigning with an adverb doesn't call the operator, and `is` with a parameterized type
+stream-routes sometimes the compiler crashes
+subscriptions the calls of a mock aren't found

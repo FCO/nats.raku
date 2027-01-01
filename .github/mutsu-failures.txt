@@ -1,0 +1,4 @@
+auth doesn't connect with a client certificate
+jetstream-consumers an empty list of a supply is true, and an exception loses its type
+kv nextsame doesn't work on the operator with adverbs
+object-store stops when reading with the subscripts

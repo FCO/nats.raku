@@ -6,7 +6,8 @@ use Test::Mock;
 # These tests check the default URL
 %*ENV<NATS_URL>:delete;
 
-use lib 'lib';
+use lib 'lib', 't/lib';
+use MockServer;
 
 use Nats;
 use Nats::Subscription;
@@ -19,23 +20,27 @@ can-ok Nats, 'supply';
 
 my Supplier $supplier .= new;
 
-my $conn         = mocked IO::Socket::Async, returning => { Supply => $supplier.Supply }
-my $socket-class = mocked IO::Socket::Async, returning => { connect => Promise.kept: $conn }
+my Promise $closed .= new;
+my $conn         = mocked MockSocket,
+    returning  => { Supply => server-supply($supplier) },
+    overriding => { close => { $closed.keep } }
+my $socket-class = mocked MockSocket, returning => { connect => Promise.kept: $conn }
 
 my $nats = Nats.new: :$socket-class;
 
 isa-ok $nats, Nats;
 my $p = $nats.start;
 isa-ok $p, Promise;
+is await($p), $nats, "start gives the connected client";
 check-mock $socket-class, *.called("connect", with => :("127.0.0.1", 4222));
 check-mock $conn,         *.called("Supply", :once);
 
-lives-ok { $supplier.emit: "+OK" }, "accepts +ok";
+lives-ok { $supplier.emit: "+OK\r\n" }, "accepts +ok";
 #dies-ok { $supplier.emit: "-ERR blablabla" }, "dies on error";
-lives-ok { $supplier.emit: "PONG" }, "accepts pong";
-lives-ok { $supplier.emit: 'INFO {}'}, "accepts info"; # TODO: test real INFO
+lives-ok { $supplier.emit: "PONG\r\n" }, "accepts pong";
+lives-ok { $supplier.emit: "INFO \{}\r\n"}, "accepts info"; # TODO: test real INFO
 
-lives-ok { $supplier.emit: "PING" }, "accepts ping";
+lives-ok { $supplier.emit: "PING\r\n" }, "accepts ping";
 check-mock $conn, *.called("print", with => :("PONG\r\n"));
 
 my UInt $called = 0;
@@ -54,7 +59,6 @@ $nats.supply.tap: -> $msg {
 lives-ok { $supplier.emit: "MSG foo 1 11\r\nhello world\r\n" }, "accepts msg";
 is $called, 1, "tap called once";
 
-$nats.connect;
 $nats.ping;
 isa-ok $nats.subscribe("foo"), Nats::Subscription;
 isa-ok $nats.subscribe("bar", :queue<baz>), Nats::Subscription;
@@ -63,7 +67,7 @@ $nats.publish:   "foo", "hello world";
 $nats.publish:   "bar", "hello world", :reply-to<qux>;
 
 check-mock $conn,
-    *.called("print", :once, with => :("CONNECT \{\"headers\":true\}\r\n")),
+    *.called("print", :once, with => :($ where { .starts-with('CONNECT {') && .contains('"headers":true') && .ends-with: "}\r\nPING\r\n" })),
     *.called("print", :once, with => :("PING\r\n")),
     *.called("print", :once, with => :("SUB foo 0\r\n")),
     *.called("print", :once, with => :("SUB bar baz 1\r\n")),
@@ -74,6 +78,8 @@ check-mock $conn,
 ;
 
 $nats.stop;
+# It's closed in another thread
+await Promise.anyof: $closed, Promise.in: 5;
 check-mock $conn, *.called("close", :once);
 
 done-testing

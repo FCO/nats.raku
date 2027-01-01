@@ -1,0 +1,278 @@
+use Test;
+use lib 'lib', 't/lib';
+use Nats;
+use NatsServer;
+
+# Based on js_test.go and jetstream/test/*, from nats.go, and jetstream_tests, from async-nats
+
+plan :skip-all("needs a nats-server") unless NatsServer.available;
+
+my $server = NatsServer.new(:jetstream).start;
+END .clean with $server;
+my $nats = $server.client;
+
+sub eventually(&check, Str $name) {
+    for ^50 { last if check; sleep .1 }
+    ok check(), $name
+}
+
+sub stream(Str $name, UInt :$messages = 0, |c) {
+    my $stream = await $nats.stream($name, "$name.>", :storage<memory>, |c).create;
+    await (^$messages).map: { $nats.publish: "$name.$_", "msg $_", :ack }
+    $stream
+}
+
+subtest "consumer management" => {
+    my $stream   = stream "MAN", :5messages;
+    my $consumer = await $stream.consumer("c", :description<d>, :ack-wait(1.5), :backoff[1, 2.5], :3max-deliver, :filter-subjects["MAN.1", "MAN.2"]).create;
+    isa-ok $consumer, Nats::Consumer, "create emits the consumer";
+    my %config = (await $consumer.info).json<config>;
+    is %config<durable_name>, "c", "durable";
+    is-deeply %config<backoff>, [1_000_000_000, 2_500_000_000], "backoff";
+    is $consumer.fetch(10, :no-wait).list.elems, 2, "filter-subjects";
+
+    await $stream.consumer("c", :description<new>, :filter-subject<MAN.1>).update;
+    is (await $consumer.info).json<config><description>, "new", "update";
+    throws-like { await $stream.consumer("nope").update }, Nats::Error::API, "update of what doesn't exist";
+    my $ephemeral = await $stream.consumer.create;
+    nok (await $ephemeral.info).json<config><durable_name>.defined, "ephemeral";
+    is $stream.consumer-names.list.elems, 2, "consumer-names";
+    is $stream.consumers.list.map(*.name).sort, ("c", $ephemeral.name).sort, "consumers";
+
+    ok (await $consumer.pause: 60).json<paused>, "pause";
+    nok (await $consumer.resume).json<paused>, "resume";
+    await $consumer.delete;
+    throws-like { await $consumer.info }, Nats::Error::API, "delete", :code(404);
+
+    if Version.new($nats.info<version>) before v2.14 {
+        skip "this server can't reset a consumer"
+    } else {
+        my $reset = await $stream.consumer("reset", :ack-policy<none>).create;
+        is $reset.fetch(10, :no-wait).list.elems, 5, "all of them";
+        await $reset.reset: 3;
+        is $reset.fetch(10, :no-wait).list.elems, 3, "again, from the third one";
+    }
+}
+
+subtest "listening creates it" => {
+    my $stream = stream "AUTO", :3messages;
+    my &names  = { $stream.consumer-names.list.sort.List }
+    my @got;
+    react whenever $stream.consumer: "worker", :ack-wait(7) { @got.push: .payload; .ack; done if @got == 3 }
+    is-deeply @got, ["msg 0", "msg 1", "msg 2"], "whenever";
+    is-deeply names, ("worker",), "it was created";
+
+    await $nats.publish: "AUTO.3", "msg 3", :ack;
+    is (await $stream.consumer("worker", :ack-wait(7)).next).payload, "msg 3", "the same options, it continues";
+    throws-like { await $stream.consumer("worker", :8ack-wait).next }, Nats::Error::API, "other options", :err-code(10148);
+    throws-like { react whenever $stream.consumer: "worker", :8ack-wait { done } }, Nats::Error::API, "other options with whenever";
+
+    await $nats.publish: "AUTO.4", "msg 4", :ack;
+    is (await $stream.consumer("worker").next).payload, "msg 4", "only the name uses the one that exists";
+    is $stream.consumers.list.head.ack-wait, 7, "none of them has changed it";
+    is (await $stream.consumers.list.head.fetch: 1, :no-wait, :1expires), Nil, "one from .consumers";
+
+    await $stream.consumer("worker", :8ack-wait).create;
+    is $stream.consumers.list.head.ack-wait, 8, "but an explicit .create does";
+
+    my $pull = $stream.consumer: "pull";
+    is-deeply $pull.fetch(2).list>>.payload, ("msg 0", "msg 1"), "fetch";
+    await $stream.consumer("pull", :9ack-wait).update;
+    is (await $pull.next).payload, "msg 2", "it's only created on the first time";
+    await $pull.delete;
+    is (await $pull.next).payload, "msg 0", "and after a delete";
+
+    is (await $stream.consumer.next).payload, "msg 0", "ephemeral";
+
+    await $stream.consumer("push", :deliver-subject<auto.push>).create;
+    is (await $stream.consumer("push").supply.head).payload, "msg 0", "a push one that already exists";
+    is (await $stream.consumer("new-push", :deliver-subject<auto.new>).supply.head).payload, "msg 0", "a new push one";
+
+    throws-like { await $nats.stream("NOPE").consumer("a").next }, Nats::Error::API, "without the stream", :404code;
+    ok "NOPE" ∉ $nats.stream-names.list, "the stream isn't created";
+}
+
+subtest "listening creates the stream" => {
+    my @got;
+    my $stream = $nats.stream: "NEW", "new.>", :storage<memory>;
+    react {
+        whenever $stream { @got.push: .payload; done }
+        whenever Supply.interval(.1).head: 50 { $nats.publish: "new.a", "hi" }
+    }
+    is-deeply @got, ["hi"], "whenever stream";
+    is (await $nats.stream("NEW").supply.head).payload, "hi", "only the name uses the one that exists";
+    is (await $nats.stream("NEW", "new.>", :storage<memory>).consumer("a").next).payload, "hi", "the same options";
+    throws-like { await $nats.stream("NEW", "new.>", "other.>", :storage<memory>).consumer("b").next }, Nats::Error::API,
+        "other options", :err-code(10058);
+    throws-like { react whenever $nats.stream("NEW", "x") { done } }, Nats::Error::API, "other options with whenever";
+
+    my $consumer = $nats.stream("NEW2", "new2.>", :storage<memory>).consumer: "a";
+    nok $consumer.fetch(1, :no-wait).list, "a consumer creates both";
+    ok "NEW2" ∈ $nats.stream-names.list, "the stream exists";
+    is-deeply $nats.stream("NEW2").consumer-names.list.List, ("a",), "the consumer too";
+
+    throws-like { await $nats.stream("NOPE").supply.head }, Nats::Error::API, "only with the name it isn't created", :404code;
+    throws-like { $nats.kv("NOPE").keys.eager }, Nats::Error::API, "neither is a bucket";
+    nok $nats.stream-names.list.grep(/NOPE/), "nothing was created";
+}
+
+subtest "fetch" => {
+    my $stream   = stream "FETCH", :5messages;
+    my $consumer = await $stream.consumer("c").create;
+    is-deeply $consumer.fetch(3).list>>.payload, ("msg 0", "msg 1", "msg 2"), "a batch";
+    is (await $consumer.next).payload, "msg 3", "next";
+    is $consumer.fetch(10, :no-wait).list.elems, 1, "no-wait with less than the batch";
+    is $consumer.fetch(10, :no-wait).list.elems, 0, "no-wait without messages";
+    my $start = now;
+    is $consumer.fetch(10, :1expires).list.elems, 0, "expires";
+    ok .8 < now - $start < 3, "waited";
+    my $deleted = await $stream.consumer("deleted").create;
+    await $_.delete for $stream.consumers.list.grep: *.name eq "deleted";
+    throws-like { await $deleted.next }, Nats::Error::NoResponders, "consumer that doesn't exist anymore";
+    start { sleep .3; $nats.publish: "FETCH.new", "new" }
+    is (await $consumer.next).payload, "new", "waits for a new one";
+    my $bytes = await $stream.consumer("bytes").create;
+    ok 0 < $bytes.fetch(10, :200max-bytes, :1expires).list.elems < 6, "max-bytes";
+}
+
+subtest "supply" => {
+    my $stream   = stream "SUP", :250messages;
+    my $consumer = await $stream.consumer("c").create;
+    my @got;
+    react {
+        whenever $consumer {
+            @got.push: .payload;
+            .ack;
+            $nats.publish: "SUP.new", "new" if @got == 250;
+            done if @got == 251;
+        }
+        whenever Promise.in: 20 { done }
+    }
+    is @got.elems, 251, "more than a batch and a new one";
+    is-deeply @got[^250], (^250).map({ "msg $_" }).List, "in order";
+    eventually { (await $consumer.info).json<num_ack_pending> == 0 }, "all acked";
+
+    my $gone = await $stream.consumer("gone").create;
+    my $quit = Promise.new;
+    $gone.supply(:1expires).tap: { ; }, quit => { $quit.keep: $_ };
+    await $gone.delete;
+    await Promise.anyof: $quit, Promise.in: 5;
+    isa-ok $quit.result, Nats::Error, "quits when the consumer is deleted" if $quit;
+    ok $quit, "noticed";
+}
+
+subtest "acks" => {
+    my $stream   = stream "ACK", :1messages;
+    my $consumer = await $stream.consumer("c", :ack-wait(1)).create;
+    my $msg = await $consumer.next;
+    my %meta = $msg.metadata;
+    is-deeply %meta<stream consumer delivered stream-seq consumer-seq pending>, ("ACK", "c", 1, 1, 1, 0), "metadata";
+    ok abs(%meta<time>.Instant - now) < 10, "time";
+    $msg.nak;
+    $msg = await $consumer.next;
+    is $msg.metadata<delivered>, 2, "nak";
+    my $start = now;
+    $msg.nak: :delay(1);
+    $msg = await $consumer.next;
+    ok now - $start > .8, "nak with a delay";
+    for ^4 { $msg.in-progress; sleep .4 }
+    is $consumer.fetch(1, :no-wait).list.elems, 0, "in-progress";
+    await $msg.ack: :sync;
+    is (await $consumer.info).json<num_ack_pending>, 0, "ack with sync";
+
+    await $nats.publish: "ACK.a", $_, :ack for <a b c>;
+    is (await (await $consumer.next).ack-next).payload, "b", "ack-next";
+    (await $consumer.next).term: "bad message";
+    sleep 1.5;
+    is (await $consumer.next).payload, "b", "only what wasn't acked is redelivered";
+    is $consumer.fetch(1, :no-wait).list.elems, 0, "term isn't redelivered";
+
+    $nats.subscribe("plain").supply.tap: { .reply: .can("ack").elems }
+    is (await $nats.request: "plain").payload, "0", "a normal request can't be acked";
+}
+
+subtest "push" => {
+    my $stream = stream "PUSH", :50messages;
+    my $consumer = $stream.consumer: "c", :deliver-subject<push.here>, :flow-control, :idle-heartbeat(1);
+    my @got;
+    my $tap = $consumer.supply.tap: { @got.push: $_; .ack }
+    eventually { @got == 50 }, "all the messages";
+    ok !@got.first(*.status), "without the heartbeats";
+    $tap.close;
+
+    my $worker = await $stream.consumer("q", :deliver-subject<push.queue>, :deliver-group<g>, :deliver-policy<new>).create;
+    my @counts = 0, 0;
+    my @taps = ^2 .map: -> $i { $worker.supply.tap: { @counts[$i]++; .ack } }
+    # Both have to be listening, or the first one gets everything
+    sleep .5;
+    $nats.publish: "PUSH.$_", $_ for ^50;
+    eventually { @counts.sum == 50 }, "deliver-group";
+    ok @counts.all > 0, "shared";
+    .close for @taps;
+}
+
+subtest "ordered" => {
+    my $stream = stream "ORD", :300messages;
+    my @got;
+    react {
+        whenever $stream { @got.push: .payload; done if @got == 300 }
+        whenever Promise.in: 20 { done }
+    }
+    is-deeply @got, [(^300).map: { "msg $_" }], "whenever stream";
+    is (await $stream.supply(:10opt-start-seq, :deliver-policy<by_start_sequence>).head).payload, "msg 9", "opt-start-seq";
+    is (await $stream.supply(:filter-subject<ORD.42>).head).payload, "msg 42", "filter-subject";
+    is (await $stream.supply(:deliver-policy<last>).head).payload, "msg 299", "deliver-policy";
+
+    # Survives when the consumer disappears
+    my @all;
+    my $tap = $stream.supply(:idle-heartbeat(.5)).tap: { @all.push: .payload }
+    eventually { @all == 300 }, "before";
+    await $stream.consumers.list.map: *.delete;
+    await $nats.publish: "ORD.300", "msg 300", :ack;
+    eventually { @all == 301 }, "continues from where it was";
+    is @all.unique.elems, 301, "without repeating";
+    $tap.close;
+    eventually { $stream.consumers.list == 0 }, "removes its consumer";
+}
+
+subtest "priority groups" => {
+    my $stream   = stream "PRIO", :3messages;
+    my $consumer = await $stream.consumer("pin", :priority-groups["g"], :priority-policy<pinned_client>, :priority-timeout(5)).create;
+    my @got;
+    my $tap = $consumer.supply(:group<g>, :1batch).tap: { @got.push: $_; .ack }
+    eventually { @got == 3 }, "pinned client";
+    ok @got.head.header("Nats-Pin-Id"), "pin id";
+    lives-ok { await $consumer.unpin: "g" }, "unpin";
+    await $nats.publish: "PRIO.x", "x", :ack;
+    eventually { @got == 4 }, "still works after the unpin";
+    $tap.close;
+
+    my $overflow = await $stream.consumer("over", :priority-groups["g"], :priority-policy<overflow>).create;
+    is $overflow.fetch(1, :no-wait, :group<g>, :100min-pending).list.elems, 0, "overflow";
+    is $overflow.fetch(1, :group<g>, :1min-pending).list.elems, 1, "enough pending";
+}
+
+subtest "reconnection" => {
+    my $dir   = NatsServer.new(:jetstream).start;
+    my $other = $dir.client: :reconnect-wait(.2);
+    my $stream = await $other.stream("RE", "re").create;
+    my $consumer = await $stream.consumer("c").create;
+    my (@pull, @ordered);
+    my @taps =
+        $consumer.supply(:3expires).tap({ @pull.push: .payload; .ack }),
+        $stream.supply(:idle-heartbeat(1)).tap({ @ordered.push: .payload });
+    await $other.publish: "re", "before", :ack;
+    eventually { @pull & @ordered == 1 }, "before";
+    $dir.stop;
+    eventually { $other.status eq "reconnecting" }, "disconnected";
+    $dir.start;
+    eventually { $other.status eq "connected" }, "connected again";
+    await $other.publish: "re", "after", :ack;
+    eventually { @pull & @ordered == 2 }, "consumer and ordered continue";
+    is-deeply (@pull, @ordered), ([<before after>], [<before after>]), "once each";
+    $other.stop;
+    $dir.clean;
+}
+
+$nats.stop;
+done-testing;

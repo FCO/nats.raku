@@ -1,51 +1,45 @@
 #!/usr/bin/env raku
-# ══════════════════════════════════════════════════════════════
-# TDD: Nats.request() :timeout support
-# ══════════════════════════════════════════════════════════════
-
 use Test;
 use Test::Mock;
 
-use lib 'lib';
+use lib 'lib', 't/lib';
+use MockServer;
 use Nats;
 
-plan 4;
+plan 5;
 
-# ── Test 1: :timeout completes when no response arrives ──
+# Test 1: :timeout completes when no response arrives
 {
     my Supplier $supplier .= new;
-    my $conn = mocked IO::Socket::Async, returning => { Supply => $supplier.Supply };
-    my $sc   = mocked IO::Socket::Async, returning => { connect => Promise.kept: $conn };
+    my $conn = mocked MockSocket, returning => { Supply => server-supply($supplier) };
+    my $sc   = mocked MockSocket, returning => { connect => Promise.kept: $conn };
     my $nats = Nats.new: :socket-class($sc);
     await $nats.start;
 
     my $start = now;
-    my $supply = $nats.request('no.reply', '{}', :timeout(1));
-    await $supply.Promise;
+    throws-like { await $nats.request: 'no.reply', '{}', :timeout(1) }, Nats::Error::Timeout, "timeout";
     my $elapsed = now - $start;
 
     ok $elapsed < 2.5,
         "timeout(1) completes within 2.5s (actual: {$elapsed.fmt('%.1f')}s)";
 }
 
-# ── Test 2: :timeout with valid response captures the message ──
+# Test 2: :timeout with valid response captures the message
 {
     my Supplier $supplier .= new;
-    my UInt $sid;
     # Reply as soon as the request is published, before anyone taps the returned supply
-    my $conn = mocked IO::Socket::Async,
-        returning  => { Supply => $supplier.Supply },
+    my $conn = mocked MockSocket,
+        returning  => { Supply => server-supply($supplier) },
         overriding => {
             print => -> $cmd {
                 given $cmd {
-                    when /^ "SUB " .* " " (\d+) \s* $/ { $sid = +$0 }
-                    when /^ "PUB target.subject " (\S+)/ {
-                        $supplier.emit: "MSG $0 $sid 5\r\nworld\r\n"
+                    when /^ "SUB " \S+ " " (\d+) .* "PUB target.subject " (\S+)/ {
+                        $supplier.emit: "MSG $1 $0 5\r\nworld\r\n"
                     }
                 }
             }
         };
-    my $sc   = mocked IO::Socket::Async, returning => { connect => Promise.kept: $conn };
+    my $sc   = mocked MockSocket, returning => { connect => Promise.kept: $conn };
     my $nats = Nats.new: :socket-class($sc);
     await $nats.start;
 
@@ -55,11 +49,11 @@ plan 4;
     isa-ok $result, Nats::Message, 'Response is a Nats::Message';
 }
 
-# ── Test 3: Backward compatible — without :timeout still works ──
+# Test 3: Backward compatible — without :timeout still works
 {
     my Supplier $supplier .= new;
-    my $conn = mocked IO::Socket::Async, returning => { Supply => $supplier.Supply };
-    my $sc   = mocked IO::Socket::Async, returning => { connect => Promise.kept: $conn };
+    my $conn = mocked MockSocket, returning => { Supply => server-supply($supplier) };
+    my $sc   = mocked MockSocket, returning => { connect => Promise.kept: $conn };
     my $nats = Nats.new: :socket-class($sc);
     await $nats.start;
 

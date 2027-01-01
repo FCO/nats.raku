@@ -41,14 +41,15 @@ plan 4;
 
 # Test 4: head(1) from NATS-like flow  
 {
-    use lib 'lib';
+    use lib 'lib', 't/lib';
+use MockServer;
     use Test::Mock;
     use Nats;
     use Nats::Message;
 
     my Supplier $supplier .= new;
-    my $conn = mocked IO::Socket::Async, returning => { Supply => $supplier.Supply };
-    my $sc   = mocked IO::Socket::Async, returning => { connect => Promise.kept: $conn };
+    my $conn = mocked MockSocket, returning => { Supply => server-supply($supplier) };
+    my $sc   = mocked MockSocket, returning => { connect => Promise.kept: $conn };
     my $nats = Nats.new: :socket-class($sc);
     await $nats.start;
 

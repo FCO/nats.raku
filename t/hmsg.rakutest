@@ -3,7 +3,8 @@
 use Test;
 use Test::Mock;
 
-use lib 'lib';
+use lib 'lib', 't/lib';
+use MockServer;
 
 use Nats;
 use Nats::Message;
@@ -12,8 +13,8 @@ use-ok 'Nats';
 
 {
     my Supplier $supplier .= new;
-    my $conn         = mocked IO::Socket::Async, returning => { Supply => $supplier.Supply };
-    my $socket-class = mocked IO::Socket::Async, returning => { connect => Promise.kept: $conn };
+    my $conn         = mocked MockSocket, returning => { Supply => server-supply($supplier) };
+    my $socket-class = mocked MockSocket, returning => { connect => Promise.kept: $conn };
 
     my $nats = Nats.new: :$socket-class;
     await $nats.start;
