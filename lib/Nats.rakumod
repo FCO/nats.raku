@@ -883,8 +883,10 @@ service "calc", :version<1.0.0>, :description("Some math"), {
 
 What the block returns is the answer: a C<Str> or a C<Blob> as it is, and anything else as JSON. With a
 C<Promise> it answers when it's kept and with a C<Supply> it answers each value. If it dies, the
-one who asked gets a C<Nats::Error::Service>; throw one to choose the C<:code>. A wrong type is a 400.
-If the block uses C<message.reply>, what it returns is ignored.
+one who asked gets a C<Nats::Error::Service>; throw one to choose the C<:code>. If an argument in
+the subject doesn't fit the block's signature, the one who asked gets a C<Nats::Error::Service> with
+code 400 (NATS leaves the numbers up to the service; we borrow HTTP's "bad request"). If the block uses
+C<message.reply>, what it returns is ignored.
 
 The instances of a service share the requests. C<:queue> changes the group and with C<:!queue>
 all of them answer.

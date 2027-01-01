@@ -150,7 +150,7 @@ service "calc", :version<1.0.0>, :description("Some math"), {
 }
 ```
 
-What the block returns is the answer: a `Str` or a `Blob` as it is, and anything else as JSON. With a `Promise` it answers when it's kept and with a `Supply` it answers each value. If it dies, the one who asked gets a `Nats::Error::Service`; throw one to choose the `:code`. A wrong type is a 400. If the block uses `message.reply`, what it returns is ignored.
+What the block returns is the answer: a `Str` or a `Blob` as it is, and anything else as JSON. With a `Promise` it answers when it's kept and with a `Supply` it answers each value. If it dies, the one who asked gets a `Nats::Error::Service`; throw one to choose the `:code`. If an argument in the subject doesn't fit the block's signature, the one who asked gets a `Nats::Error::Service` with code 400 (NATS leaves the numbers up to the service; we borrow HTTP's "bad request"). If the block uses `message.reply`, what it returns is ignored.
 
 The instances of a service share the requests. `:queue` changes the group and with `:!queue` all of them answer.
 
