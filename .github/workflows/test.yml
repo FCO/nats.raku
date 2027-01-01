@@ -5,7 +5,15 @@ on:
   pull_request:
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            server: linux-amd64
+          - os: macos-latest
+            server: darwin-arm64
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
@@ -15,8 +23,8 @@ jobs:
         env:
           VERSION: v2.15.4
         run: |
-          curl -sSfL "https://github.com/nats-io/nats-server/releases/download/$VERSION/nats-server-$VERSION-linux-amd64.tar.gz" | tar xz
-          sudo mv "nats-server-$VERSION-linux-amd64/nats-server" /usr/local/bin
+          curl -sSfL "https://github.com/nats-io/nats-server/releases/download/$VERSION/nats-server-$VERSION-${{ matrix.server }}.tar.gz" | tar xz
+          sudo mv "nats-server-$VERSION-${{ matrix.server }}/nats-server" /usr/local/bin
       # Their own tests use fixed ports, that may be taken
       - name: Install dependencies
         run: |
