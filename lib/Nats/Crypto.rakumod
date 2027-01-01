@@ -4,10 +4,19 @@ unit module Nats::Crypto;
 # The little that NATS needs from OpenSSL: ed25519 for NKeys, SHA-256 for the object store and
 # client certificates. It's only loaded when one of those is used.
 
+# macOS aborts the process when its own libcrypto, the one without a version, is loaded.
+# There it has to be the one of Homebrew or MacPorts, that aren't on the path of the libraries
+my constant MACOS = «/opt/homebrew/opt/openssl@3/lib /usr/local/opt/openssl@3/lib /opt/homebrew/lib /usr/local/lib /opt/local/lib»;
+
+sub candidates(Str $name, Bool :$macos = $*KERNEL.name eq "darwin") {
+    my @names = $name, |(MACOS.map: { "$_/$name" } if $macos);
+    (v3, v1.1, v4, |(Version unless $macos)).map: -> $version {
+        |@names.map: { $*VM.platform-library-name(.IO, |(:$version if $version.defined)).Str }
+    }
+}
+
 sub openssl(Str $name, Str $symbol) {
-    (v3, v1.1, Version)
-        .map({ $*VM.platform-library-name($name.IO, |(:version($_) if .defined)).Str })
-        .first({ try { cglobal($_, $symbol, Pointer); True } })
+    candidates($name).first({ try { cglobal($_, $symbol, Pointer); True } })
         // die "Nats: could not find OpenSSL's lib$name"
 }
 
