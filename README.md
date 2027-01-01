@@ -200,6 +200,18 @@ await $nats.transaction: {                           # everything or nothing
 
 `transaction` needs a server 2.12 and a stream with `:allow-atomic`. `.publish-batch` does the same with a list.
 
+For a lot of messages there is `.publish-fast`. They are stored while they are published, and it goes as fast as the stream can handle. It needs a server 2.14 and a stream with `:allow-batched`.
+
+```raku
+await $nats.publish-fast: -> $batch {                # waits for the server when it's too far behind
+    $batch.publish: "metrics.$_", rand for ^100_000
+}
+await $nats.publish-fast: $supply.map: { "metrics.cpu" => $_ }
+await $nats.publish-fast: @lines.map: { "logs" => $_ }
+```
+
+It emits a `Nats::FastBatch` when everything is stored. If a message gets lost or is refused the batch ends there and it quits with a `Nats::Error::Batch`, whose `.count` says how many were stored. With `:gaps-ok` it goes on, and they are on `.gaps` and `.errors`. The other options are `:flow` (at most how many messages for each ack: 100), `:outstanding` (how many acks can be missing, from 1 to 3: 2) and `:timeout` (5 seconds).
+
 Nats::Stream
 ------------
 

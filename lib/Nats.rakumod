@@ -16,6 +16,8 @@ use Nats::JetStream;
 use Nats::KV;
 use Nats::ObjectStore;
 use Nats::Service;
+use Nats::FastBatch;
+use Nats::Workarounds;
 
 has $.socket-class       = IO::Socket::Async;
 has %!subs;
@@ -595,12 +597,15 @@ sub headers-block(%headers) {
     ("NATS/1.0", |@lines).join("\r\n") ~ "\r\n\r\n"
 }
 
+# A message on a list is a subject => payload or the arguments of publish
+sub arguments($_) { $_ ~~ Pair ?? \(.key, .value) !! .Capture }
+
 # Publishes all the messages or none of them. Each one is a list with the same arguments
 # as publish, or just a subject => payload. The stream must have :allow-atomic
 method publish-batch(*@messages, Real :$timeout = 5) {
     my $id = self.unique-id;
     for @messages.kv -> $i, $message {
-        my \args = $message ~~ Pair ?? \($message.key, $message.value) !! $message.Capture;
+        my \args = arguments $message;
         my $last = $i == @messages.end;
         my %headers =
             |(args<headers> // %()),
@@ -626,6 +631,23 @@ method transaction(&block, |c --> Supply) {
         block $_;
         .messages ?? self.publish-batch: |.messages, |c !! Supply.from-list
     }
+}
+
+# For a lot of messages: they are stored while they are published, as fast as the stream can handle. They
+# come from a block, a supply or a list, that may be lazy, as on publish-batch. Emits the Nats::FastBatch when
+# everything is stored. The stream must have :allow-batched
+multi method publish-fast(&block, *%options --> Supply) is default {
+    emit-when Nats::FastBatch.new(:nats(self), |%options).run: &block
+}
+
+multi method publish-fast(Supply $messages, *%options --> Supply) is default {
+    # It starts to listen right now, and keeps what comes while the batch waits for the server
+    my $waiting = $messages.Channel;
+    self.publish-fast: |%options, -> $batch { $batch.publish: |.&arguments for $waiting.list }
+}
+
+multi method publish-fast(+messages, *%options --> Supply) {
+    self.publish-fast: |%options, -> $batch { $batch.publish: |.&arguments for messages }
 }
 
 # About the JetStream of this account
@@ -914,6 +936,22 @@ await $nats.transaction: {                           # everything or nothing
 =end code
 
 C<transaction> needs a server 2.12 and a stream with C<:allow-atomic>. C<.publish-batch> does the same with a list.
+
+For a lot of messages there is C<.publish-fast>. They are stored while they are published, and it goes as fast as the
+stream can handle. It needs a server 2.14 and a stream with C<:allow-batched>.
+
+=begin code :lang<raku>
+await $nats.publish-fast: -> $batch {                # waits for the server when it's too far behind
+    $batch.publish: "metrics.$_", rand for ^100_000
+}
+await $nats.publish-fast: $supply.map: { "metrics.cpu" => $_ }
+await $nats.publish-fast: @lines.map: { "logs" => $_ }
+=end code
+
+It emits a C<Nats::FastBatch> when everything is stored. If a message gets lost or is refused the batch ends there
+and it quits with a C<Nats::Error::Batch>, whose C<.count> says how many were stored. With C<:gaps-ok> it goes on, and
+they are on C<.gaps> and C<.errors>. The other options are C<:flow> (at most how many messages for each ack: 100),
+C<:outstanding> (how many acks can be missing, from 1 to 3: 2) and C<:timeout> (5 seconds).
 
 =head2 Nats::Stream
 
