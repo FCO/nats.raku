@@ -58,7 +58,7 @@ class Endpoint {
                 :num_errors($!errors),
                 :last_error($!last-error),
                 :processing_time(nanos $!processing-time),
-                :average_processing_time(nanos $!processing-time / ($!requests || 1)),
+                :average_processing_time(nanos($!processing-time) div ($!requests || 1)),
             )
         }
     }
