@@ -1,6 +1,8 @@
 Revision history for Nats
 
 {{$NEXT}}
+
+0.1.0  2027-01-01T05:54:23Z
     - Initial version
     - Reconnection, drain, events, statistics, TLS, WebSocket, and authentication by token, NKey, JWT and creds
     - JetStream with supplies, transactions, Key-Value, Object Store and Services
