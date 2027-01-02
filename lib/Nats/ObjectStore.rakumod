@@ -226,5 +226,5 @@ method adverbs { <bin chunk-size description headers metadata> }
 
 method AT-KEY($name, Bool :$bin = True) { self.EXISTS-KEY($name) ?? self.slurp(~$name, :$bin) !! Nil }
 method EXISTS-KEY($name)                { self.info(~$name).defined }
-multi method ASSIGN-KEY($name, $content, |c)  { self.put: ~$name, $content, |c; $content }
+method ASSIGN-KEY($name, $content, |c)  { self.put: ~$name, $content, |c; $content }
 method DELETE-KEY($name)                { self.delete: ~$name }

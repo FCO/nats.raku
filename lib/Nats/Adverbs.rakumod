@@ -30,11 +30,6 @@ multi postcircumfix:<{ }>(Nats::Adverbs:D \store, \key, \new, *%adverbs) is raw 
     (key.list Z new.list).map(-> (\key, \new) { store.ASSIGN-KEY: key, new, |%adverbs }).eager.List
 }
 
-# WORKAROUND(Raku++): there %kv<a b> = 1, 2 comes as only one key, a list
-multi method ASSIGN-KEY(Iterable $keys, $values, |c) {
-    ($keys.list Z $values.list).map(-> ($key, $value) { self.ASSIGN-KEY: $key, $value, |c }).eager.List
-}
-
 sub validate(\store, %adverbs) {
     my @unexpected = (%adverbs.keys (-) store.adverbs).keys.sort;
     die Nats::Error.new: :message("Unexpected adverbs on a { store.^name }: @unexpected[]") if @unexpected;

@@ -1,6 +1,7 @@
 Revision history for Nats
 
 {{$NEXT}}
+    - On Raku++ it needs a version newer than 6.0.0, that has fixed the bugs that were worked around here
 
 0.1.1  2027-01-01T16:39:48Z
     - The average of the stats of a service matches its processing time

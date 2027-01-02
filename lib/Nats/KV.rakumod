@@ -172,5 +172,5 @@ method adverbs { <revision new ttl purge> }
 
 method AT-KEY($key, |c)             { self.get(~$key, |c).?value // Nil }
 method EXISTS-KEY($key, |c)         { self.get(~$key, |c).defined }
-multi method ASSIGN-KEY($key, $value, |c) { self.put: ~$key, $value, |c; $value }
+method ASSIGN-KEY($key, $value, |c) { self.put: ~$key, $value, |c; $value }
 method DELETE-KEY($key, |c)         { my $value = self.AT-KEY: $key; self.delete: ~$key, |c; $value }
