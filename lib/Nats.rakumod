@@ -17,6 +17,7 @@ use Nats::KV;
 use Nats::ObjectStore;
 use Nats::Service;
 use Nats::FastBatch;
+use Nats::Workarounds;
 
 has $.socket-class       = IO::Socket::Async;
 has %!subs;
@@ -662,7 +663,7 @@ method transaction(&block, |c --> Supply) {
 # come from a block, a supply or a list, that may be lazy, as on publish-batch. Emits the Nats::FastBatch when
 # everything is stored. The stream must have :allow-batched
 multi method publish-fast(&block, *%options --> Supply) is default {
-    Nats::FastBatch.new(:nats(self), |%options).run(&block).Supply
+    emit-when Nats::FastBatch.new(:nats(self), |%options).run: &block
 }
 
 multi method publish-fast(Supply $messages, *%options --> Supply) is default {
