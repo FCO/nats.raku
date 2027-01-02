@@ -3,4 +3,5 @@ fast-batch a named argument before an array goes to the array too: https://githu
 jetstream-consumers .eager of a supply that quits doesn't die
 kv assigning with an adverb like :1revision, and `is` with a parameterized type
 object-store assigning with an adverb like :3chunk-size, and `is` with a parameterized type
+stream-routes sometimes the compiler crashes
 subscriptions the calls of a mock aren't found
