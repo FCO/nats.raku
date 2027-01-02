@@ -1,6 +1,5 @@
 use JSON::Fast;
 use Nats::Error;
-use Nats::Workarounds;
 use Nats::Message;
 use Nats::Crypto;
 
@@ -145,8 +144,8 @@ class Nats::Stream {
     }
 
     # Emit the stream when it's done. Listening to the stream, or to one of its consumers, already creates it
-    method create { emit-when $!ready = self!done: STREAM-CREATE }
-    method update { emit-when $!ready = self!done: STREAM-UPDATE }
+    method create { ($!ready = self!done: STREAM-CREATE).Supply }
+    method update { ($!ready = self!done: STREAM-UPDATE).Supply }
     method delete {
         $!ready = Nil;
         self!request: STREAM-DELETE
@@ -361,8 +360,8 @@ class Nats::Consumer {
 
     # Emit the consumer when it's done. Listening to a consumer already creates it, .create is only
     # needed to do it before that
-    method create { emit-when $!ready = self!create }
-    method update { emit-when $!ready = self!create: :action<update> }
+    method create { ($!ready = self!create).Supply }
+    method update { ($!ready = self!create: :action<update>).Supply }
     method info   { self!request: CONSUMER-INFO }
     method delete {
         $!exists = False;

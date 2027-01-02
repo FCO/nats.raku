@@ -1,5 +1,4 @@
 use Nats::Error;
-use Nats::Workarounds;
 
 # The messages are stored while they are being published, and the server says how many can come before
 # its next ack, so it's as fast as the stream can handle:

@@ -1,12 +1,11 @@
 use Nats::Error;
 use Nats::Adverbs;
-use Nats::Workarounds;
 
 my Lock $lock .= new;
 my %types;
 
 sub subtype(Mu \parent, Str $bucket, &connection, *%options) {
-    my \type = Metamodel::ClassHOW.new_type: :name(type-name "{ parent.type-base.^name }[$bucket]");
+    my \type = Metamodel::ClassHOW.new_type: :name("{ parent.type-base.^name }[$bucket]");
     my \base = parent.type-base;
     # A Hash would itemize the arrays
     my %all := Map.new: |parent.type-options.pairs, |%options.pairs;

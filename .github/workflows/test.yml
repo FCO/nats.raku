@@ -37,19 +37,34 @@ jobs:
   other-compilers:
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         include:
+          # The first version after 6.0.0 will have what it needs, until then it's built from a commit:
+          # url: https://github.com/ash/rakupp/releases/download/v6.0.0/rakupp-linux-x86_64.tar.gz
+          # bin: rakupp/bin
           - name: rakupp
-            url: https://github.com/ash/rakupp/releases/download/v5.13.0/rakupp-linux-x86_64.tar.gz
-            bin: rakupp/bin
+            repository: ash/rakupp
+            commit: db1a9f6a9e6e23165531e0481478372540fd3655
+            build: |
+              cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+              cmake --build build -j 4
+              cmake --install build --prefix ~/compiler
+            bin: bin
             install: rakupp install --no-test JSON::Fast URL Test::Mock IO::Socket::Async::SSL
           # The first version after 2.1.0 will have what it needs, until then it's built from a commit:
           # url: https://github.com/tokuhirom/mutsu/releases/download/v2.1.0/mutsu-v2.1.0-linux-x64.tar.gz
           - name: mutsu
+            repository: tokuhirom/mutsu
             commit: cbdd1d28368cce7d5ca05db5e3ecc53825882a21
+            build: |
+              mkdir -p ~/compiler/bin ~/compiler/share/mutsu
+              rustup update stable
+              cargo build --release --locked --bin mutsu --bin mzef
+              cp target/release/{mutsu,mzef} ~/compiler/bin
+              cp -R vendor/zef modules ~/compiler/share/mutsu
             bin: bin
             install: mzef install --/test JSON::Fast URL Test::Mock IO::Socket::Async::SSL
     steps:
@@ -74,13 +89,10 @@ jobs:
       - name: Build ${{ matrix.name }}
         if: matrix.commit && steps.built.outputs.cache-hit != 'true'
         run: |
-          mkdir -p ~/compiler/bin ~/compiler/share/mutsu "$RUNNER_TEMP/source"
-          curl -sSfL "https://github.com/tokuhirom/mutsu/archive/${{ matrix.commit }}.tar.gz" | tar xz --strip-components 1 -C "$RUNNER_TEMP/source"
+          mkdir "$RUNNER_TEMP/source"
           cd "$RUNNER_TEMP/source"
-          rustup update stable
-          cargo build --release --locked --bin mutsu --bin mzef
-          cp target/release/{mutsu,mzef} ~/compiler/bin
-          cp -R vendor/zef modules ~/compiler/share/mutsu
+          curl -sSfL "https://github.com/${{ matrix.repository }}/archive/${{ matrix.commit }}.tar.gz" | tar xz --strip-components 1
+          ${{ matrix.build }}
       - name: Put ${{ matrix.name }} on the PATH
         run: echo "$HOME/compiler/${{ matrix.bin }}" >> "$GITHUB_PATH"
       - name: Install dependencies
